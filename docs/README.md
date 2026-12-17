@@ -103,6 +103,10 @@ To upgrade to the latest version of pikaraoke, run:
 uv tool upgrade pikaraoke
 ```
 
+### Sing with a phone microphone
+
+Start PiKaraoke with `--enable-phone-mic` and confirm audio on the splash player. Mobile browsers require HTTPS for microphone access, so serve PiKaraoke behind a local HTTPS reverse proxy and pass its address to `-u` so the QR code points there. Open the HTTPS address on your phone, tap **Start Mic**, and raise the gain gradually from `1×` up to `6×` while keeping the phone away from the speakers.
+
 ## Docker instructions
 
 Run PiKaraoke in Docker using the command below. Note the requirements for port mapping, LAN IP specification, and persistent volume mounts (set to ~/.pikaraoke in the example for simplicity):

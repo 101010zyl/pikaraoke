@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import $ from "jquery";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
 require("../../pikaraoke/static/js/phone-mic-protocol.js");
@@ -162,6 +162,7 @@ beforeEach(() => {
   socketStub = makeSocket();
   window.socket = socketStub;
   window.pikaraokeConfig = { phoneMicEnabled: true, phoneMicMaxGain: 6 };
+  window.AudioWorkletNode = undefined;
   Object.defineProperty(window, "isSecureContext", {
     value: true,
     configurable: true,
@@ -294,5 +295,135 @@ describe("low-latency capture and WebRTC lifecycle", () => {
     expect(phoneMic.state.isConnecting).toBe(false);
     expect(createdTracks[0].stopped).toBe(true);
     expect(notifications).toContainEqual(["All slots in use.", "is-warning"]);
+  });
+});
+
+describe("low-latency PCM over WebRTC data channel", () => {
+  function setupCapture() {
+    window.pikaraokeConfig.captureWorkletUrl = "/ktv/capture.js";
+    const channel = { readyState: "open", bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
+    const source = { connect: vi.fn(), disconnect: vi.fn() };
+    const node = { port: { postMessage: vi.fn() }, connect: vi.fn(), disconnect: vi.fn() };
+    const close = vi.fn(async () => {});
+    const addModule = vi.fn(async () => {});
+    window.AudioContext = class {
+      sampleRate = 48000;
+      audioWorklet = { addModule };
+      resume = async () => {};
+      close = close;
+      createMediaStreamSource = () => source;
+    };
+    window.AudioWorkletNode = class {
+      constructor() {
+        return node;
+      }
+    };
+    const open = vi.fn(() => channel);
+    window.RTCPeerConnection = class extends FakePeerConnection {
+      createDataChannel(...args) {
+        return open(...args);
+      }
+    };
+    phoneMic.initPhoneMic();
+    return { channel, node, source, open, addModule, close };
+  }
+
+  it("waits for playback readiness, sends bounded live PCM, and tears down cleanly", async () => {
+    const { channel, node, open, source, addModule, close } = setupCapture();
+    await phoneMic.startMic();
+    expect(addModule).toHaveBeenCalledWith("/ktv/capture.js");
+    expect(open).toHaveBeenCalledWith("pcm-48k-v1", { ordered: false, maxRetransmits: 0 });
+    const peer = createdPcs[0];
+    expect(peer.tracks).toHaveLength(0);
+    expect(peer.localDescription.sdp).toContain("m=application");
+    expect(peer.localDescription.sdp).not.toContain("ptime");
+    peer.connectionState = "connected";
+    peer.onconnectionstatechange();
+    expect(phoneMic.state.isLive).toBe(false);
+
+    channel.onmessage({ data: "ready" });
+    expect(source.connect).toHaveBeenCalledWith(node);
+    expect(phoneMic.state.isLive).toBe(false);
+
+    const packet = new ArrayBuffer(516);
+    node.port.onmessage({ data: { ignored: true } });
+    node.port.onmessage({ data: packet });
+    expect(phoneMic.state.isLive).toBe(true);
+
+    channel.bufferedAmount = 5000;
+    node.port.onmessage({ data: packet });
+    channel.bufferedAmount = 0;
+    phoneMic.toggleMute();
+    node.port.onmessage({ data: packet });
+    expect(channel.send).toHaveBeenCalledExactlyOnceWith(packet);
+    expect(node.port.postMessage).toHaveBeenCalledWith({ muted: true });
+
+    phoneMic.stopMic();
+    expect(source.disconnect).toHaveBeenCalledOnce();
+    expect(node.disconnect).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(channel.close).toHaveBeenCalledOnce();
+    expect(node.port.onmessage).toBeNull();
+    expect(createdTracks[0].stopped).toBe(true);
+  });
+
+  it("falls back to one Opus track on an incompatible player without re-prompting", async () => {
+    const { channel, close } = setupCapture();
+    await phoneMic.startMic();
+    channel.onclose();
+    expect(createdPcs[0].closed).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+    expect(createdTracks).toHaveLength(1);
+    const fallback = createdPcs[1];
+    expect(fallback.tracks[0].track).toBe(createdTracks[0]);
+    fallback.connectionState = "connected";
+    fallback.onconnectionstatechange();
+    expect(phoneMic.state.isLive).toBe(true);
+    phoneMic.stopMic();
+  });
+
+  it("uses Opus directly when the capture worklet fails to load", async () => {
+    const { addModule, open, close } = setupCapture();
+    addModule.mockRejectedValueOnce(new Error("module unavailable"));
+    await phoneMic.startMic();
+    expect(close).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+    expect(createdPcs).toHaveLength(1);
+    expect(createdPcs[0].localDescription.sdp).toContain("m=audio");
+    phoneMic.stopMic();
+  });
+
+  it("tries Opus once when the player never signals readiness, then releases the mic", async () => {
+    vi.useFakeTimers();
+    try {
+      const { channel } = setupCapture();
+      await phoneMic.startMic();
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(channel.close).toHaveBeenCalledOnce();
+      expect(createdPcs[1].tracks[0].track).toBe(createdTracks[0]);
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(createdPcs).toHaveLength(2);
+      expect(createdTracks[0].stopped).toBe(true);
+      expect(socketStub.emitted.at(-1)).toEqual(["phone_mic_stop", {}]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("discards a late permission grant after socket disconnect", async () => {
+    const { close } = setupCapture();
+    const realCapture = navigator.mediaDevices.getUserMedia;
+    let grant;
+    navigator.mediaDevices.getUserMedia = () =>
+      new Promise((resolve) => {
+        grant = resolve;
+      });
+    const connecting = phoneMic.startMic();
+    socketStub.fire("disconnect");
+    grant(await realCapture());
+    await connecting;
+    expect(close).toHaveBeenCalledOnce();
+    expect(createdTracks[0].stopped).toBe(true);
+    expect(createdPcs).toHaveLength(0);
   });
 });

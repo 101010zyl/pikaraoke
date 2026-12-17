@@ -1,6 +1,11 @@
 // Shared by the phone sender and the elected splash player. RTP payload types
 // are scoped to a media section, so video or data sections stay untouched.
 window.PhoneMicProtocol = (() => {
+  const pcm = {
+    label: "pcm-48k-v1",
+    sampleRate: 48000,
+    isPacket: (data) => data instanceof ArrayBuffer && data.byteLength === 4 + 256 * 2,
+  };
   const opus = /^a=rtpmap:(\d+)\s+opus\/48000\b/i;
   const fmtp = /^a=fmtp:(\d+)\s+(.*)$/i;
 
@@ -78,5 +83,5 @@ window.PhoneMicProtocol = (() => {
     return Math.max(0, Math.min(maxGain, value));
   }
 
-  return { mungeOpusSdp, selectedRtt, addIceCandidate, clampGain };
+  return { pcm, mungeOpusSdp, selectedRtt, addIceCandidate, clampGain };
 })();

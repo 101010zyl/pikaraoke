@@ -7,10 +7,10 @@
 
 const CONNECT_TIMEOUT_MS = 10000;
 const STATS_POLL_MS = 1500;
-const OPUS_SAMPLE_RATE = 48000;
 
 let pc = null;
 let mediaStream = null;
+let capture = null;
 let micRequest = 0;
 let pendingCandidates = [];
 let isConnecting = false;
@@ -180,10 +180,57 @@ function emitGain(gainValue) {
   window.socket.emit("phone_mic_gain", { gain: clamped });
 }
 
+function supportsPcm() {
+  return Boolean(
+    (window.AudioContext || window.webkitAudioContext) &&
+      window.AudioWorkletNode &&
+      window.pikaraokeConfig?.captureWorkletUrl &&
+      window.RTCPeerConnection?.prototype?.createDataChannel,
+  );
+}
+
+// Open on the user's Start Mic tap: mobile browsers suspend an AudioContext
+// created after the asynchronous microphone permission prompt resolves.
+function prepareCapture() {
+  if (!supportsPcm()) return null;
+  const Context = window.AudioContext || window.webkitAudioContext;
+  const { sampleRate } = window.PhoneMicProtocol.pcm;
+  let context;
+  try {
+    context = new Context({ sampleRate, latencyHint: "interactive" });
+    const ready = Promise.all([
+      context.audioWorklet.addModule(window.pikaraokeConfig.captureWorkletUrl),
+      context.resume(),
+    ]).then(() => context.sampleRate === sampleRate, () => false);
+    return { context, ready, source: null, node: null, channel: null };
+  } catch {
+    context?.close().catch(() => {});
+    return null;
+  }
+}
+
+function closeCapture() {
+  if (!capture) return;
+  const { context, source, node, channel } = capture;
+  capture = null;
+  if (channel) {
+    channel.onclose = channel.onmessage = null;
+    channel.close();
+  }
+  source?.disconnect();
+  if (node) {
+    node.port.onmessage = node.onprocessorerror = null;
+    node.port.postMessage({ stop: true });
+    node.disconnect();
+  }
+  context.close().catch(() => {});
+}
+
 function stopMic(notifyServer = true) {
   micRequest++;
   const wasActive = isLive || isConnecting || pc !== null || mediaStream !== null;
   clearTimers();
+  closeCapture();
   releaseWakeLock();
 
   if (mediaStream) {
@@ -215,6 +262,7 @@ function stopMic(notifyServer = true) {
 function toggleMute() {
   if (!isLive || !mediaStream) return;
   isMuted = !isMuted;
+  capture?.node?.port.postMessage({ muted: isMuted });
   mediaStream.getAudioTracks().forEach((track) => {
     track.enabled = !isMuted;
   });
@@ -232,12 +280,71 @@ function markLive(activePc) {
   acquireWakeLock();
 }
 
+// Retry once with an Opus RTP offer when either peer cannot establish PCM, so
+// only one audio stream is ever negotiated or active at a time.
 function connectionFailed(activePc) {
   if (pc !== activePc) return;
+  if (capture && isConnecting) {
+    clearTimers();
+    closeCapture();
+    pc = null;
+    activePc.close();
+    pendingCandidates = [];
+    connectMic();
+    return;
+  }
   const hadLive = isLive;
   stopMic(true);
   const t = getTranslations();
   notify(hadLive ? t.phoneMicDisconnected : t.phoneMicNoMaster, "is-warning");
+}
+
+function connectCapture(activePc) {
+  const { context } = capture;
+  const { pcm } = window.PhoneMicProtocol;
+  const channel = activePc.createDataChannel(pcm.label, {
+    ordered: false,
+    maxRetransmits: 0,
+  });
+  capture.channel = channel;
+  channel.onclose = () => connectionFailed(activePc);
+  channel.onmessage = ({ data }) => {
+    if (pc !== activePc || data !== "ready" || capture.node) return;
+    try {
+      const node = new window.AudioWorkletNode(context, "phone-mic-capture", {
+        channelCount: 1,
+        channelCountMode: "explicit",
+        outputChannelCount: [1],
+      });
+      const source = context.createMediaStreamSource(mediaStream);
+      capture.source = source;
+      capture.node = node;
+      node.onprocessorerror = () => connectionFailed(activePc);
+      node.port.onmessage = ({ data: packet }) => {
+        if (
+          pc !== activePc ||
+          isMuted ||
+          channel.readyState !== "open" ||
+          !pcm.isPacket(packet)
+        ) {
+          return;
+        }
+        // Bound the outbound send queue to 8 packets (~43 ms) on congested Wi-Fi.
+        if (channel.bufferedAmount > 7 * packet.byteLength) return;
+        try {
+          channel.send(packet);
+        } catch {
+          connectionFailed(activePc);
+          return;
+        }
+        if (!isLive) markLive(activePc);
+      };
+      source.connect(node);
+      node.connect(context.destination); // Worklet outputs silence locally.
+    } catch {
+      connectionFailed(activePc);
+    }
+  };
 }
 
 async function startMic() {
@@ -256,6 +363,7 @@ async function startMic() {
   renderPhoneMicUi();
 
   const request = ++micRequest;
+  capture = prepareCapture();
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -263,7 +371,7 @@ async function startMic() {
         noiseSuppression: false,
         autoGainControl: false,
         channelCount: 1,
-        sampleRate: OPUS_SAMPLE_RATE,
+        sampleRate: window.PhoneMicProtocol.pcm.sampleRate,
         latency: 0,
       },
       video: false,
@@ -280,6 +388,18 @@ async function startMic() {
     return;
   }
 
+  if (capture) {
+    let timeout;
+    const ready = await Promise.race([
+      capture.ready,
+      new Promise((resolve) => {
+        timeout = setTimeout(() => resolve(false), 2500);
+      }),
+    ]);
+    clearTimeout(timeout);
+    if (request !== micRequest) return;
+    if (!ready) closeCapture();
+  }
   await connectMic();
 }
 
@@ -292,8 +412,9 @@ async function connectMic() {
       track.onended = () => {
         if (pc === activePc) stopMic(true);
       };
-      activePc.addTrack(track, mediaStream);
+      if (!capture) activePc.addTrack(track, mediaStream);
     });
+    if (capture) connectCapture(activePc);
 
     activePc.onicecandidate = (event) => {
       if (pc !== activePc || !event.candidate || !window.socket) return;
@@ -307,7 +428,7 @@ async function connectMic() {
     activePc.onconnectionstatechange = () => {
       if (pc !== activePc) return;
       const connState = activePc.connectionState;
-      if (connState === "connected") markLive(activePc);
+      if (connState === "connected" && !capture) markLive(activePc);
       if (connState === "failed" || connState === "closed") connectionFailed(activePc);
     };
 
@@ -366,7 +487,11 @@ function handleSignalingError(data) {
   notify(reason === "busy" ? t.phoneMicBusy : t.phoneMicNoMaster, "is-warning");
 }
 
-function handleSignalingStop() {
+function handleSignalingStop(data) {
+  if (data?.reason === "negotiation_failed" && isConnecting && capture && pc) {
+    connectionFailed(pc);
+    return;
+  }
   const wasRunning = isLive || isConnecting;
   stopMic(false);
   if (wasRunning) {
@@ -427,8 +552,11 @@ function initPhoneMic() {
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && isLive && !wakeLock) {
-      acquireWakeLock();
+    if (document.visibilityState === "visible" && isLive) {
+      if (!wakeLock) acquireWakeLock();
+      if (capture && capture.context.state !== "running") {
+        capture.context.resume().catch(() => {});
+      }
     }
   });
 

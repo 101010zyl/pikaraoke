@@ -36,6 +36,11 @@
       phoneMicEnabled: {{ "true" if phone_mic_enabled else "false" }},
       {% if phone_mic_enabled %}
       phoneMicMaxGain: {{ (phone_mic_max_gain | default(6)) | tojson }},
+      {% if not blank_page %}
+      captureWorkletUrl: {{ url_for('static', filename='js/phone-mic-capture-worklet.js') | tojson }},
+      {% else %}
+      playbackWorkletUrl: {{ url_for('static', filename='js/phone-mic-playback-worklet.js') | tojson }},
+      {% endif %}
       {% endif %}
     };
     // Translations for JS (static JS cannot use Jinja2 directly).

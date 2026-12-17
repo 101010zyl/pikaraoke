@@ -135,10 +135,18 @@ const ensurePhoneMicAudioContext = async () => {
   if (!AudioCtx) return null;
   if (!phoneMicAudioCtx || phoneMicAudioCtx.state === "closed") {
     try {
-      phoneMicAudioCtx = new AudioCtx({ latencyHint: "interactive" });
-    } catch (error) {
-      console.warn("Cannot open phone microphone audio output:", error);
-      return null;
+      phoneMicAudioCtx = new AudioCtx({
+        latencyHint: "interactive",
+        sampleRate: window.PhoneMicProtocol.pcm.sampleRate,
+      });
+    } catch {
+      // A native-rate context can still play the Opus fallback.
+      try {
+        phoneMicAudioCtx = new AudioCtx({ latencyHint: "interactive" });
+      } catch (error) {
+        console.warn("Cannot open phone microphone audio output:", error);
+        return null;
+      }
     }
   }
   if (phoneMicAudioCtx.state === "suspended" && typeof phoneMicAudioCtx.resume === "function") {
@@ -155,6 +163,11 @@ const destroyPhoneMicPeer = (phoneSid) => {
   const peer = phoneMicPeers.get(phoneSid);
   if (!peer) return;
   phoneMicPeers.delete(phoneSid);
+  if (peer.channel) {
+    peer.channel.onmessage = null;
+    peer.channel.close();
+    peer.sourceNode?.port.postMessage("stop");
+  }
   peer.sourceNode?.disconnect();
   peer.gainNode?.disconnect();
   peer.limiter?.disconnect();
@@ -165,6 +178,7 @@ const destroyPhoneMicPeer = (phoneSid) => {
   }
   peer.pc.onicecandidate = null;
   peer.pc.ontrack = null;
+  peer.pc.ondatachannel = null;
   peer.pc.onconnectionstatechange = null;
   peer.pc.close();
 };
@@ -203,6 +217,50 @@ function connectPhoneAudio(peer, sourceNode, context) {
   peer.gainNode = gainNode;
 }
 
+// A data-only offer bypasses browser RTP jitter buffering. Rejects cleanly on
+// plain-HTTP external displays (no AudioWorklet) so the phone retries with Opus.
+async function receivePhonePcm(phoneSid, peer, channel, context) {
+  const { pcm } = window.PhoneMicProtocol;
+  if (
+    phoneMicPeers.get(phoneSid) !== peer ||
+    peer.channel ||
+    peer.sourceNode ||
+    !context.audioWorklet ||
+    !window.AudioWorkletNode ||
+    channel.label !== pcm.label ||
+    context.sampleRate !== pcm.sampleRate
+  ) {
+    channel.close();
+    return;
+  }
+  peer.channel = channel;
+  try {
+    context._playbackWorklet ||= context.audioWorklet
+      .addModule(window.pikaraokeConfig.playbackWorkletUrl)
+      .catch((err) => {
+        context._playbackWorklet = null;
+        throw err;
+      });
+    await context._playbackWorklet;
+    if (phoneMicPeers.get(phoneSid) !== peer || channel.readyState !== "open") return;
+    const node = new window.AudioWorkletNode(context, "phone-mic-playback", {
+      numberOfInputs: 0,
+      outputChannelCount: [1],
+    });
+    connectPhoneAudio(peer, node, context);
+    node.onprocessorerror = () => channel.close();
+    channel.binaryType = "arraybuffer";
+    channel.onmessage = ({ data }) => {
+      if (pcm.isPacket(data)) node.port.postMessage(data, [data]);
+    };
+    channel.send("ready");
+    notifyPhoneMicConnected(peer);
+  } catch (error) {
+    console.warn("Cannot open low-latency microphone output:", error);
+    channel.close();
+  }
+}
+
 const handlePhoneMicOffer = async (data) => {
   if (!window.pikaraokeConfig.phoneMicEnabled || !isMaster) return;
   if (
@@ -222,6 +280,7 @@ const handlePhoneMicOffer = async (data) => {
     pc,
     singer: data.singer || "",
     notified: false,
+    channel: null,
     pullAudio: null,
     sourceNode: null,
     gainNode: null,
@@ -254,8 +313,9 @@ const handlePhoneMicOffer = async (data) => {
     }
   };
 
+  pc.ondatachannel = ({ channel }) => receivePhonePcm(phoneSid, peer, channel, audioCtx);
   pc.ontrack = (event) => {
-    if (phoneMicPeers.get(phoneSid) !== peer || peer.sourceNode) return;
+    if (phoneMicPeers.get(phoneSid) !== peer || peer.channel || peer.sourceNode) return;
     if (event.receiver && "playoutDelayHint" in event.receiver) {
       event.receiver.playoutDelayHint = 0;
     }

@@ -802,6 +802,8 @@ describe("phone microphone receiver", () => {
       this.state = "running";
       this.currentTime = 0;
       this.destination = { kind: "destination" };
+      this.sampleRate = opts.sampleRate;
+      this.audioWorklet = { addModule: vi.fn(async () => {}) };
       this.sources = [];
       this.gains = [];
       createdAudioCtxs.push(this);
@@ -901,6 +903,7 @@ describe("phone microphone receiver", () => {
     createdAudioCtxs = [];
     window.AudioContext = FakeAudioContext;
     window.pikaraokeConfig.phoneMicMaxGain = 6;
+    window.pikaraokeConfig.playbackWorkletUrl = "/ktv/playback.js";
     window.RTCPeerConnection = FakeRTCPeerConnection;
     window.MediaStream = class FakeMediaStream {
       constructor(tracks = []) {
@@ -920,7 +923,10 @@ describe("phone microphone receiver", () => {
 
     expect(socketStub.emitted).toContainEqual(["playback_position", 0, null]);
     expect(createdAudioCtxs.length).toBe(1);
-    expect(createdAudioCtxs[0].options).toEqual({ latencyHint: "interactive" });
+    expect(createdAudioCtxs[0].options).toEqual({
+      latencyHint: "interactive",
+      sampleRate: 48000,
+    });
   });
 
   it("ignores offers when phone mic is disabled or splash is a slave", async () => {
@@ -973,6 +979,77 @@ describe("phone microphone receiver", () => {
       "phone_mic_stop",
       { phone_sid: "a", reason: "negotiation_failed" },
     ]);
+  });
+
+  it("routes PCM data channel audio through gain and soft limiter and cleans up on stop", async () => {
+    window.pikaraokeConfig.phoneMicEnabled = true;
+    state().isMaster = true;
+    await splash.handlePhoneMicOffer({
+      phone_sid: "p",
+      sdp: { type: "offer", sdp: "v=0" },
+      singer: "Bob",
+    });
+    const peer = splash.phoneMicPeers.get("p");
+    const ctx = createdAudioCtxs[0];
+    const port = { postMessage: vi.fn() };
+    window.AudioWorkletNode = class {
+      port = port;
+      connect = vi.fn();
+      disconnect = vi.fn();
+    };
+    const channel = { label: "pcm-48k-v1", readyState: "open", close: vi.fn(), send: vi.fn() };
+    await peer.pc.ondatachannel({ channel });
+    expect(ctx.audioWorklet.addModule).toHaveBeenCalledWith("/ktv/playback.js");
+    expect(channel.send).toHaveBeenCalledWith("ready");
+    expect(document.getElementById("splash-notification").innerHTML).toContain(
+      "Phone mic connected: Bob",
+    );
+
+    const packet = new ArrayBuffer(516);
+    channel.onmessage({ data: "ignored" });
+    channel.onmessage({ data: new ArrayBuffer(524) });
+    channel.onmessage({ data: packet });
+    expect(port.postMessage).toHaveBeenCalledExactlyOnceWith(packet, [packet]);
+    expect(peer.sourceNode.connect).toHaveBeenCalledWith(peer.gainNode);
+    expect(peer.pullAudio).toBeNull();
+
+    socketStub.fire("phone_mic_stop", { phone_sid: "p" });
+    expect(port.postMessage).toHaveBeenLastCalledWith("stop");
+    expect(channel.close).toHaveBeenCalledOnce();
+    expect(peer.limiter.disconnected).toBe(true);
+  });
+
+  it("closes PCM cleanly without a toast on plain-HTTP displays lacking AudioWorklet", async () => {
+    window.pikaraokeConfig.phoneMicEnabled = true;
+    state().isMaster = true;
+    window.AudioContext = class extends FakeAudioContext {
+      constructor(opts) {
+        super(opts);
+        this.audioWorklet = undefined;
+      }
+    };
+    await splash.handlePhoneMicOffer({
+      phone_sid: "p",
+      sdp: { type: "offer", sdp: "v=0" },
+      singer: "Alice",
+    });
+    const channel = { label: "pcm-48k-v1", readyState: "open", close: vi.fn(), send: vi.fn() };
+    await splash.phoneMicPeers.get("p").pc.ondatachannel({ channel });
+    expect(channel.close).toHaveBeenCalledOnce();
+    expect(document.getElementById("splash-notification").innerHTML).toBe("");
+  });
+
+  it("cannot start PCM output after losing master role while loading the worklet", async () => {
+    window.pikaraokeConfig.phoneMicEnabled = true;
+    state().isMaster = true;
+    window.AudioWorkletNode = class {};
+    await splash.handlePhoneMicOffer({ phone_sid: "p", sdp: { type: "offer", sdp: "v=0" } });
+    const channel = { label: "pcm-48k-v1", readyState: "open", close: vi.fn(), send: vi.fn() };
+    const loading = createdPcs[0].ondatachannel({ channel });
+    socketStub.fire("splash_role", "slave");
+    await loading;
+    expect(channel.close).toHaveBeenCalledOnce();
+    expect(channel.send).not.toHaveBeenCalled();
   });
 
   it("answers with 10ms Opus SDP, sets playoutDelayHint=0, and wires soft-limited WebAudio", async () => {
