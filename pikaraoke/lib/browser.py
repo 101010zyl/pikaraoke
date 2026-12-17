@@ -87,6 +87,9 @@ class Browser:
         # otherwise masks its LAN IP behind an ephemeral .local mDNS UUID.
         if getattr(self.karaoke, "enable_phone_mic", False) is True:
             cmd.append("--disable-features=WebRtcHideLocalIpsWithMdns")
+            if is_linux() and not self.karaoke.is_raspberry_pi:
+                # 128 frames (2.7 ms at 48 kHz); skipped on Pi to protect HLS video decode.
+                cmd.append("--audio-buffer-size=128")
 
         # URL must be last argument for --kiosk mode
         if not self.window_size:
@@ -131,6 +134,7 @@ class Browser:
                     "chromium-browser",
                     "chromium",
                     "google-chrome",
+                    "google-chrome-stable",
                     "chrome",
                 ]
             )
