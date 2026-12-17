@@ -10,7 +10,7 @@ import stat
 from unittest.mock import MagicMock
 
 import pytest
-from flask import Flask
+from flask import Flask, render_template
 from flask_socketio import SocketIO
 
 from pikaraoke.lib import phone_mic_diagnostics as diag
@@ -20,7 +20,8 @@ from pikaraoke.routes.socket_events import (
     MAX_PHONE_MICS,
     setup_socket_events,
 )
-from tests.conftest import StubAdminAuth
+from pikaraoke.routes.splash import splash_bp
+from tests.conftest import StubAdminAuth, make_route_app
 
 SAMPLE_OFFER = {"type": "offer", "sdp": "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"}
 SAMPLE_ANSWER = {"type": "answer", "sdp": "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"}
@@ -89,6 +90,26 @@ class TestFeatureGate:
         assert events_named(master, "phone_mic_offer") == []
         assert events_named(phone, "phone_mic_error") == []
         assert socket_events.phone_mic_sessions == {}
+
+
+@pytest.mark.parametrize("diagnostics", [False, True])
+def test_diagnostics_keep_automatic_transport_and_isolate_cached_scripts(diagnostics):
+    app = make_route_app(splash_bp, [("/logo", "images.logo"), ("/qr", "images.qrcode")])
+    flags = {"phone_mic_enabled": True, "phone_mic_diagnostics": diagnostics}
+    with app.test_request_context():
+        phone = render_template("base.html", **flags)
+        player = render_template(
+            "splash.html", blank_page=True, bg_video_urls=[], hostap_info="", **flags
+        )
+
+    assert 'id="phone-mic-toggle"' in phone
+    assert 'id="phone-mic-fast"' not in phone
+    assert ('id="phone-mic-ping"' in phone) == diagnostics
+    suffix = "?mic=diagnostics" if diagnostics else ""
+    assert f'phone-mic.js{suffix}"' in phone
+    assert f'phone-mic-capture-worklet.js{suffix}"' in phone
+    assert f'splash.js{suffix}"' in player
+    assert f'phone-mic-playback-worklet.js{suffix}"' in player
 
 
 class TestDirectedSignaling:

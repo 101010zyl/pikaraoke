@@ -17,6 +17,8 @@
   <link rel="stylesheet" href="{{  url_for('static', filename='custom.css') }}">
   <link rel="icon" type="image/png" href="{{  url_for('static', filename='images/microphone.png') }}">
 
+  {# Diagnostic worklets and their callers must never reuse a cached playback-only build. #}
+  {% set mic_variant = 'diagnostics' if phone_mic_diagnostics else none %}
   <script>
     window.pikaraokeConfig = {
       basePath: "{{ base_path }}",
@@ -38,9 +40,9 @@
       phoneMicMaxGain: {{ (phone_mic_max_gain | default(6)) | tojson }},
       phoneMicDiagnostics: {{ "true" if phone_mic_diagnostics else "false" }},
       {% if not blank_page %}
-      captureWorkletUrl: {{ url_for('static', filename='js/phone-mic-capture-worklet.js') | tojson }},
+      captureWorkletUrl: {{ url_for('static', filename='js/phone-mic-capture-worklet.js', mic=mic_variant) | tojson }},
       {% else %}
-      playbackWorkletUrl: {{ url_for('static', filename='js/phone-mic-playback-worklet.js') | tojson }},
+      playbackWorkletUrl: {{ url_for('static', filename='js/phone-mic-playback-worklet.js', mic=mic_variant) | tojson }},
       {% endif %}
       {% endif %}
     };
@@ -759,15 +761,15 @@
     });
   </script>
   {% if phone_mic_enabled %}
-  <script src="{{ url_for('static', filename='js/phone-mic-protocol.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/phone-mic-protocol.js', mic=mic_variant) }}"></script>
   {% endif %}
   {% if not blank_page and phone_mic_enabled %}
   {% if phone_mic_diagnostics %}
-  <script src="{{ url_for('static', filename='js/phone-mic-diag.js') }}"></script>
-  <script src="{{ url_for('static', filename='js/phone-mic-ping.js') }}"></script>
-  <script src="{{ url_for('static', filename='js/phone-mic-diagnostics-ui.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/phone-mic-diag.js', mic=mic_variant) }}"></script>
+  <script src="{{ url_for('static', filename='js/phone-mic-ping.js', mic=mic_variant) }}"></script>
+  <script src="{{ url_for('static', filename='js/phone-mic-diagnostics-ui.js', mic=mic_variant) }}"></script>
   {% endif %}
-  <script src="{{ url_for('static', filename='js/phone-mic.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/phone-mic.js', mic=mic_variant) }}"></script>
   {% endif %}
   {% block scripts %}
   {% endblock %}
@@ -1022,12 +1024,6 @@
               <span id="phone-mic-mute-label">{% trans %}Mute{% endtrans %}</span>
             </button>
           </div>
-          {% if phone_mic_diagnostics %}
-          <label id="phone-mic-mode" class="checkbox is-size-7 is-hidden mr-1">
-            <input type="checkbox" id="phone-mic-fast" checked />
-            {% trans %}Low latency{% endtrans %}
-          </label>
-          {% endif %}
           <button type="button" class="button is-small is-primary" id="phone-mic-toggle">
             <span class="icon"><i class="ph ph-microphone" aria-hidden="true"></i></span>
             <span id="phone-mic-toggle-label">{% trans %}Start Mic{% endtrans %}</span>

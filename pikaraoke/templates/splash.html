@@ -32,9 +32,9 @@
   };
 </script>
 {% if phone_mic_diagnostics %}
-<script src="{{ url_for('static', filename='js/phone-mic-diag.js') }}"></script>
+<script src="{{ url_for('static', filename='js/phone-mic-diag.js', mic=mic_variant) }}"></script>
 {% endif %}
-<script src="{{ url_for('static', filename='js/splash.js') }}"></script>
+<script src="{{ url_for('static', filename='js/splash.js', mic=mic_variant) }}"></script>
 {% endblock %} {% block body %}
 <div id="top-container" class="overlay">
   <div

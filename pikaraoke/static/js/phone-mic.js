@@ -78,9 +78,6 @@ function renderPhoneMicUi() {
   if (!$bar.length) return;
   const t = getTranslations();
 
-  $("#phone-mic-mode").toggleClass("is-hidden", !supportsPcm());
-  $("#phone-mic-fast").prop("disabled", isConnecting || isLive);
-
   const $iconWrap = $("#phone-mic-icon");
   const $icon = $iconWrap.find("i");
   const $status = $("#phone-mic-status");
@@ -196,8 +193,7 @@ function supportsPcm() {
 // Open on the user's Start Mic tap: mobile browsers suspend an AudioContext
 // created after the asynchronous microphone permission prompt resolves.
 function prepareCapture() {
-  const $fast = $("#phone-mic-fast");
-  if (!supportsPcm() || ($fast.length && !$fast.prop("checked"))) return null;
+  if (!supportsPcm()) return null;
   const Context = window.AudioContext || window.webkitAudioContext;
   const { sampleRate } = window.PhoneMicProtocol.pcm;
   let context;
@@ -284,7 +280,6 @@ function markLive(activePc) {
   clearTimers();
   isConnecting = false;
   isLive = true;
-  $("#phone-mic-fast").prop("checked", Boolean(capture));
   renderPhoneMicUi();
   emitGain($("#phone-mic-gain").val() || 1);
   if (window.pikaraokeConfig.phoneMicDiagnostics && window.PhoneMicDiagnosticsUI) {
