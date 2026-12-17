@@ -30,3 +30,15 @@ def test_splash_url_ignores_url_override_and_base_path():
 def test_splash_url_follows_the_configured_port():
     browser = Browser(_fake_karaoke(url="http://192.168.1.50:8080", port=8080))
     assert browser.splash_url == "http://127.0.0.1:8080/splash"
+
+
+def test_chromium_cmd_omits_webrtc_mdns_override_by_default():
+    browser = Browser(_fake_karaoke())
+    cmd = browser._build_chromium_cmd("/usr/bin/chromium")
+    assert "--disable-features=WebRtcHideLocalIpsWithMdns" not in cmd
+
+
+def test_chromium_cmd_disables_webrtc_mdns_when_phone_mic_enabled():
+    browser = Browser(_fake_karaoke(enable_phone_mic=True))
+    cmd = browser._build_chromium_cmd("/usr/bin/chromium")
+    assert "--disable-features=WebRtcHideLocalIpsWithMdns" in cmd

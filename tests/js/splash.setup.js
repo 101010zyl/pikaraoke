@@ -29,6 +29,15 @@ const SPLASH_JS = path.join(
   "js",
   "splash.js",
 );
+const PHONE_MIC_PROTOCOL_JS = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "..",
+  "pikaraoke",
+  "static",
+  "js",
+  "phone-mic-protocol.js",
+);
 
 // The media properties splash.js reads and writes on the video and audio
 // elements.
@@ -169,6 +178,8 @@ beforeAll(async () => {
     translations: {
       socketConnectionLost: "Connection lost.",
       unsupportedBrowser: "Unsupported browser.",
+      phoneMicConnectedNamed: "Phone mic connected: {name}",
+      phoneMicConnectedGuest: "Phone mic connected",
     },
     scorePhrasesUrl: "/api/score_phrases",
   };
@@ -324,6 +335,7 @@ beforeAll(async () => {
   if (!source.includes("module.exports")) {
     throw new Error("splash.js is missing the test export guard");
   }
+  require(PHONE_MIC_PROTOCOL_JS);
   splashExports = require(SPLASH_JS);
 
   // Defensive: if the document was not ready when the factory ran, jQuery
@@ -346,6 +358,9 @@ beforeEach(() => {
   s.nowPlaying = {};
   s.autoplayConfirmed = false;
   s.bgPlaylist = [];
+  splashExports.destroyAllPhoneMics();
+  s.phoneMicAudioCtx = null;
+  window.pikaraokeConfig.phoneMicEnabled = false;
 
   // Fresh media fakes per test, bound to the real elements below.
   currentVideoFake = makeMediaFake();

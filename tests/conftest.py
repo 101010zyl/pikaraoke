@@ -87,6 +87,7 @@ def make_route_app(blueprint, linked_endpoints, admin: bool = True):
             "socketio_path": "/socket.io",
             "cookie_path": "/",
             "singer_name_max_length": 30,
+            "phone_mic_max_gain": 6.0,
             "admin_alerts": [],
         }
 

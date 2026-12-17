@@ -395,6 +395,12 @@ def parse_pikaraoke_args() -> argparse.Namespace:
         help="Enable experimental server-side microphone passthrough so singers can hear themselves through the karaoke speakers.",
         required=False,
     )
+    playback.add_argument(
+        "--enable-phone-mic",
+        action="store_true",
+        help="Enable experimental WebRTC phone microphone streaming to the splash screen (requires HTTPS for mobile browsers).",
+        required=False,
+    )
 
     queue = parser.add_argument_group("Queue")
     queue.add_argument(

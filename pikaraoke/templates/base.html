@@ -32,7 +32,11 @@
       renameUrl: "{% if not blank_page %}{{ url_for('singers_api.rename_singer') }}{% endif %}",
       singerNameMaxLength: {{ singer_name_max_length }},
       // Lowercased names that take the system robot, not a monogram.
-      systemSingers: {{ (system_singers or []) | tojson }}
+      systemSingers: {{ (system_singers or []) | tojson }},
+      phoneMicEnabled: {{ "true" if phone_mic_enabled else "false" }},
+      {% if phone_mic_enabled %}
+      phoneMicMaxGain: {{ (phone_mic_max_gain | default(6)) | tojson }},
+      {% endif %}
     };
     // Translations for JS (static JS cannot use Jinja2 directly).
     // Gettext output is Markup, so Jinja never autoescapes it. Inside a <script> a
@@ -112,7 +116,33 @@
       // {# MSG: Toast confirming a song was added to favourites. {title} is the song name. #}
       favouriteAdded: {{ _("Added to favourites: {title}") | tojson }},
       // {# MSG: Toast confirming a song was removed from favourites. {title} is the song name. #}
-      favouriteRemoved: {{ _("Removed from favourites: {title}") | tojson }}
+      favouriteRemoved: {{ _("Removed from favourites: {title}") | tojson }},
+      // {# MSG: Status badge when the phone microphone is disconnected. #}
+      phoneMicStatusOff: {{ _("Off") | tojson }},
+      // {# MSG: Status badge while the phone microphone is negotiating WebRTC. #}
+      phoneMicStatusConnecting: {{ _("Connecting") | tojson }},
+      // {# MSG: Status badge while the phone microphone is streaming live audio. #}
+      phoneMicStatusLive: {{ _("Live") | tojson }},
+      // {# MSG: Status badge while the phone microphone is locally muted. #}
+      phoneMicStatusMuted: {{ _("Muted") | tojson }},
+      // {# MSG: Button label to start streaming the phone microphone. #}
+      phoneMicStart: {{ _("Start Mic") | tojson }},
+      // {# MSG: Button label to disconnect the phone microphone. #}
+      phoneMicStop: {{ _("Stop") | tojson }},
+      // {# MSG: Button label to temporarily mute the active phone microphone. #}
+      phoneMicMute: {{ _("Mute") | tojson }},
+      // {# MSG: Button label to unmute the active phone microphone. #}
+      phoneMicUnmute: {{ _("Unmute") | tojson }},
+      // {# MSG: Badge displaying WebRTC round-trip latency in milliseconds. {ms} is a number. #}
+      phoneMicRtt: {{ _("RTT {ms} ms") | tojson }},
+      // {# MSG: Error toast when starting the phone mic while no splash screen is active. #}
+      phoneMicNoMaster: {{ _("No active splash screen is ready to play microphone audio.") | tojson }},
+      // {# MSG: Error toast when the maximum number of phone microphones are already connected. #}
+      phoneMicBusy: {{ _("All phone microphone slots are currently in use.") | tojson }},
+      // {# MSG: Error toast when microphone permission is denied or capture fails. #}
+      phoneMicPermissionDenied: {{ _("Microphone access was denied or unavailable.") | tojson }},
+      // {# MSG: Toast shown when the splash screen disconnects or switches while the phone mic was live. #}
+      phoneMicDisconnected: {{ _("Phone microphone disconnected.") | tojson }}
     };
 
     function getSemitonesLabel(value) {
@@ -709,6 +739,12 @@
 
     });
   </script>
+  {% if phone_mic_enabled %}
+  <script src="{{ url_for('static', filename='js/phone-mic-protocol.js') }}"></script>
+  {% endif %}
+  {% if not blank_page and phone_mic_enabled %}
+  <script src="{{ url_for('static', filename='js/phone-mic.js') }}"></script>
+  {% endif %}
   {% block scripts %}
   {% endblock %}
 </head>
@@ -930,6 +966,46 @@
       <span class="session-ribbon-dot" aria-hidden="true"></span>
       <span class="session-ribbon-text is-truncated">{{ session_name }}</span>
     </div>
+
+    {% if phone_mic_enabled %}
+    {# Kept outside .box so SPA navigation never tears down an active WebRTC mic session.
+       Hidden until phone-mic.js verifies window.isSecureContext and WebRTC support. #}
+    <div class="phone-mic-bar is-hidden" id="phone-mic-bar" role="region" aria-label="{% trans %}Phone microphone{% endtrans %}">
+      <div class="is-flex is-align-items-center is-justify-content-space-between is-flex-wrap-wrap is-gap-1">
+        <div class="is-flex is-align-items-center is-flex-wrap-wrap is-gap-1">
+          <span class="icon has-text-grey-light" id="phone-mic-icon"><i class="ph ph-microphone-slash" aria-hidden="true"></i></span>
+          {# MSG: Short label for the wireless phone microphone bar at the top of the mobile UI. #}
+          <span class="is-size-7 has-text-weight-semibold">{% trans %}Phone Mic{% endtrans %}</span>
+          {# MSG: Initial status tag on the phone microphone bar before connecting. #}
+          <span class="tag is-dark is-rounded" id="phone-mic-status">{% trans %}Off{% endtrans %}</span>
+          <span class="tag is-dark is-rounded is-hidden" id="phone-mic-rtt"></span>
+        </div>
+        <div class="is-flex is-align-items-center is-gap-1">
+          <div class="is-flex is-align-items-center is-gap-1 is-hidden" id="phone-mic-live-controls">
+            <input
+              id="phone-mic-gain"
+              class="phone-mic-gain"
+              type="range"
+              min="0"
+              max="{{ phone_mic_max_gain | default(6) }}"
+              step="0.05"
+              value="1"
+              aria-label="{% trans %}Microphone gain{% endtrans %}"
+            />
+            <output id="phone-mic-gain-value" class="is-size-7" for="phone-mic-gain">1×</output>
+            <button type="button" class="button is-small" id="phone-mic-mute">
+              <span class="icon"><i class="ph ph-microphone" aria-hidden="true"></i></span>
+              <span id="phone-mic-mute-label">{% trans %}Mute{% endtrans %}</span>
+            </button>
+          </div>
+          <button type="button" class="button is-small is-primary" id="phone-mic-toggle">
+            <span class="icon"><i class="ph ph-microphone" aria-hidden="true"></i></span>
+            <span id="phone-mic-toggle-label">{% trans %}Start Mic{% endtrans %}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+    {% endif %}
 
     <!-- Server flashes render into the same stack showNotification appends to. -->
     <div id="notification-stack" class="notification-stack">

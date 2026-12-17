@@ -34,6 +34,7 @@ def reset_election_state():
     socket_events.master_splash_id = None
     socket_events.splash_liveness.clear()
     socket_events.splash_last_playback.clear()
+    socket_events.phone_mic_sessions.clear()
 
 
 def make_socket_app(admin: bool = True):

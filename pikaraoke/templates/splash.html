@@ -23,6 +23,10 @@
     translations: {
       socketConnectionLost: {{ _('Connection lost. Is the server still running?') | tojson }},
       unsupportedBrowser: {{ _('This browser is not fully supported. You may experience streaming issues. Please use Chrome/Safari/Firefox/Edge for best results.') | tojson }},
+      // {# MSG: Splash screen toast shown when a named singer connects a phone microphone. {name} is the singer's name. #}
+      phoneMicConnectedNamed: {{ _('Phone mic connected: {name}') | tojson }},
+      // {# MSG: Splash screen toast shown when an unnamed guest connects a phone microphone. #}
+      phoneMicConnectedGuest: {{ _('Phone mic connected') | tojson }},
     },
     scorePhrasesUrl: "{{ url_for('splash.get_score_phrases') }}",
   };

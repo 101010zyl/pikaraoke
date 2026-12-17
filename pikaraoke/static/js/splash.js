@@ -36,6 +36,10 @@ let clockIntervalId = null;
 // events about a song that has already ended can't be applied to its successor.
 let currentPlaybackId = null;
 
+// WebRTC phone microphone receiver state (active only while this splash is master).
+let phoneMicAudioCtx = null;
+const phoneMicPeers = new Map();
+
 // Browser detection
 const isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
 const isMobileSafari = isSafari && (/iPhone|iPad|iPod/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1);
@@ -114,8 +118,230 @@ const testAutoplayCapability = async () => {
 const handleConfirmation = () => {
   $('#permissions-modal').removeClass('is-active');
   autoplayConfirmed = true;
+  if (window.pikaraokeConfig.phoneMicEnabled) {
+    ensurePhoneMicAudioContext();
+  }
+  // Claim the master seat immediately while idle so singers can test a phone
+  // mic in the lobby before any song is queued.
+  if (!currentPlaybackId) {
+    socket.emit("playback_position", 0, null);
+  }
   updateBackgroundMediaState(true);
   loadNowPlaying();
+};
+
+const ensurePhoneMicAudioContext = async () => {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!phoneMicAudioCtx || phoneMicAudioCtx.state === "closed") {
+    try {
+      phoneMicAudioCtx = new AudioCtx({ latencyHint: "interactive" });
+    } catch (error) {
+      console.warn("Cannot open phone microphone audio output:", error);
+      return null;
+    }
+  }
+  if (phoneMicAudioCtx.state === "suspended" && typeof phoneMicAudioCtx.resume === "function") {
+    try {
+      await phoneMicAudioCtx.resume();
+    } catch (e) {
+      console.warn("Phone mic AudioContext resume deferred:", e);
+    }
+  }
+  return phoneMicAudioCtx;
+};
+
+const destroyPhoneMicPeer = (phoneSid) => {
+  const peer = phoneMicPeers.get(phoneSid);
+  if (!peer) return;
+  phoneMicPeers.delete(phoneSid);
+  peer.sourceNode?.disconnect();
+  peer.gainNode?.disconnect();
+  peer.limiter?.disconnect();
+  if (peer.pullAudio) {
+    peer.pullAudio.pause();
+    peer.pullAudio.srcObject = null;
+    peer.pullAudio.remove();
+  }
+  peer.pc.onicecandidate = null;
+  peer.pc.ontrack = null;
+  peer.pc.onconnectionstatechange = null;
+  peer.pc.close();
+};
+
+const destroyAllPhoneMics = () => {
+  for (const sid of Array.from(phoneMicPeers.keys())) {
+    destroyPhoneMicPeer(sid);
+  }
+};
+
+function notifyPhoneMicConnected(peer) {
+  if (peer.notified) return;
+  peer.notified = true;
+  const t = PikaraokeConfig.translations || {};
+  const toastMsg = peer.singer
+    ? (t.phoneMicConnectedNamed || "Phone mic connected: {name}").replace("{name}", peer.singer)
+    : t.phoneMicConnectedGuest || "Phone mic connected";
+  flashNotification(toastMsg, "is-success");
+}
+
+function connectPhoneAudio(peer, sourceNode, context) {
+  const gainNode = context.createGain();
+  gainNode.gain.value = peer.gain;
+  sourceNode.connect(gainNode);
+  // Round loud peaks above 0.8 linearly without a compressor's look-ahead delay.
+  const limiter = context.createWaveShaper();
+  limiter.curve = Float32Array.from({ length: 2049 }, (_, i) => {
+    const x = i / 1024 - 1;
+    const excess = Math.max(0, Math.abs(x) - 0.8);
+    return x - Math.sign(x) * 2.5 * excess * excess;
+  });
+  gainNode.connect(limiter);
+  limiter.connect(context.destination);
+  peer.limiter = limiter;
+  peer.sourceNode = sourceNode;
+  peer.gainNode = gainNode;
+}
+
+const handlePhoneMicOffer = async (data) => {
+  if (!window.pikaraokeConfig.phoneMicEnabled || !isMaster) return;
+  if (
+    !data ||
+    !data.phone_sid ||
+    !data.sdp ||
+    typeof window.RTCPeerConnection !== "function"
+  ) {
+    return;
+  }
+
+  const phoneSid = data.phone_sid;
+  destroyPhoneMicPeer(phoneSid);
+
+  const pc = new window.RTCPeerConnection({ iceServers: [] });
+  const peer = {
+    pc,
+    singer: data.singer || "",
+    notified: false,
+    pullAudio: null,
+    sourceNode: null,
+    gainNode: null,
+    limiter: null,
+    pendingCandidates: [],
+    gain: 1.0,
+  };
+  phoneMicPeers.set(phoneSid, peer);
+  const audioCtx = await ensurePhoneMicAudioContext();
+  if (phoneMicPeers.get(phoneSid) !== peer) return;
+  if (!audioCtx) {
+    destroyPhoneMicPeer(phoneSid);
+    socket.emit("phone_mic_stop", { phone_sid: phoneSid, reason: "negotiation_failed" });
+    return;
+  }
+
+  pc.onicecandidate = (event) => {
+    if (phoneMicPeers.get(phoneSid) !== peer || !event.candidate) return;
+    const candidate =
+      typeof event.candidate.toJSON === "function"
+        ? event.candidate.toJSON()
+        : event.candidate;
+    socket.emit("phone_mic_ice", { phone_sid: phoneSid, candidate });
+  };
+
+  pc.onconnectionstatechange = () => {
+    if (phoneMicPeers.get(phoneSid) !== peer) return;
+    if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+      destroyPhoneMicPeer(phoneSid);
+    }
+  };
+
+  pc.ontrack = (event) => {
+    if (phoneMicPeers.get(phoneSid) !== peer || peer.sourceNode) return;
+    if (event.receiver && "playoutDelayHint" in event.receiver) {
+      event.receiver.playoutDelayHint = 0;
+    }
+    if (event.receiver && "jitterBufferTarget" in event.receiver) {
+      event.receiver.jitterBufferTarget = 0;
+    }
+
+    const stream =
+      (event.streams && event.streams[0]) ||
+      (typeof window.MediaStream === "function"
+        ? new window.MediaStream([event.track])
+        : null);
+    if (!stream) return;
+
+    // Chromium only decodes a remote WebRTC track into WebAudio when an active
+    // muted media element pulls the stream simultaneously.
+    const pullAudio = document.createElement("audio");
+    pullAudio.srcObject = stream;
+    pullAudio.autoplay = true;
+    pullAudio.muted = true;
+    pullAudio.playsInline = true;
+    pullAudio.style.display = "none";
+    document.body.appendChild(pullAudio);
+    const playPromise = pullAudio.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(() => {});
+    }
+    peer.pullAudio = pullAudio;
+
+    connectPhoneAudio(peer, audioCtx.createMediaStreamSource(stream), audioCtx);
+    notifyPhoneMicConnected(peer);
+  };
+
+  try {
+    await pc.setRemoteDescription(data.sdp);
+    const queued = peer.pendingCandidates.splice(0);
+    for (const candidate of queued) {
+      await window.PhoneMicProtocol.addIceCandidate(pc, candidate);
+    }
+    const answer = await pc.createAnswer();
+    const mungedAnswer = {
+      type: answer.type,
+      sdp: window.PhoneMicProtocol.mungeOpusSdp(answer.sdp),
+    };
+    await pc.setLocalDescription(mungedAnswer);
+    if (phoneMicPeers.get(phoneSid) !== peer) return;
+    const localDesc = pc.localDescription || mungedAnswer;
+    socket.emit("phone_mic_answer", {
+      phone_sid: phoneSid,
+      sdp: { type: localDesc.type, sdp: localDesc.sdp },
+    });
+  } catch (e) {
+    if (phoneMicPeers.get(phoneSid) !== peer) return;
+    console.error("Failed to negotiate phone mic WebRTC:", e);
+    destroyPhoneMicPeer(phoneSid);
+    socket.emit("phone_mic_stop", {
+      phone_sid: phoneSid,
+      reason: "negotiation_failed",
+    });
+  }
+};
+
+const handlePhoneMicIce = async (data) => {
+  if (!data || !data.phone_sid || !data.candidate) return;
+  const peer = phoneMicPeers.get(data.phone_sid);
+  if (!peer) return;
+  if (!peer.pc.remoteDescription || !peer.pc.remoteDescription.type) {
+    peer.pendingCandidates.push(data.candidate);
+    return;
+  }
+  await window.PhoneMicProtocol.addIceCandidate(peer.pc, data.candidate);
+};
+
+const handlePhoneMicGain = (data) => {
+  if (!data || !data.phone_sid || !Number.isFinite(data.gain)) return;
+  const peer = phoneMicPeers.get(data.phone_sid);
+  if (!peer) return;
+  peer.gain = window.PhoneMicProtocol.clampGain(data.gain);
+  if (peer.gainNode) {
+    peer.gainNode.gain.setTargetAtTime(peer.gain, phoneMicAudioCtx.currentTime, 0.01);
+  }
+};
+
+const handlePhoneMicStop = (data) => {
+  if (!data || !data.phone_sid) return;
+  destroyPhoneMicPeer(data.phone_sid);
 };
 
 const hideVideo = () => {
@@ -734,11 +960,18 @@ const setupSocketEvents = () => {
   socket.on('connect', () => {
     console.log('Socket connected');
     socket.emit("register_splash");
+    if (autoplayConfirmed && !currentPlaybackId) {
+      socket.emit("playback_position", 0, null);
+    }
   });
   socket.on('splash_role', (role) => {
     isMaster = (role === "master");
     // A screen caught mid-catch-up must not set the pace for the others.
-    if (isMaster) getVideoPlayer().playbackRate = 1;
+    if (isMaster) {
+      getVideoPlayer().playbackRate = 1;
+    } else {
+      destroyAllPhoneMics();
+    }
     console.log("Splash role assigned:", role, isMaster ? "(Master active)" : "(Slave active - read-only)");
   });
   socket.on('connect_error', (error) => {
@@ -747,6 +980,7 @@ const setupSocketEvents = () => {
   });
   socket.on('disconnect', (reason) => {
     console.warn('Socket disconnected:', reason);
+    destroyAllPhoneMics();
     flashNotification(PikaraokeConfig.translations.socketConnectionLost, "is-danger", { dedupeKey: "connection-lost" });
   });
   socket.on('pause', () => {
@@ -802,6 +1036,10 @@ const setupSocketEvents = () => {
   socket.on("preferences_reset", applyPreferencesReset);
   socket.on("network_update", applyNetworkUpdate);
   socket.on("score_phrases_update", (phrases) => { scoreReviews = phrases; });
+  socket.on("phone_mic_offer", handlePhoneMicOffer);
+  socket.on("phone_mic_ice", handlePhoneMicIce);
+  socket.on("phone_mic_gain", handlePhoneMicGain);
+  socket.on("phone_mic_stop", handlePhoneMicStop);
 
   socket.on("playback_position", (position) => {
     if (!isMaster) {
@@ -918,6 +1156,11 @@ if (typeof module !== "undefined" && module.exports) {
     applyUIScale, effectiveUIScale,
     shouldBackgroundMediaPlay, getNextBgMusicSong,
     PREFERENCE_EFFECTS,
+    handleConfirmation,
+    handlePhoneMicOffer, handlePhoneMicIce,
+    handlePhoneMicGain, handlePhoneMicStop,
+    destroyPhoneMicPeer, destroyAllPhoneMics,
+    phoneMicPeers,
     // The let-bound module state, so tests read and write the same
     // storage the code uses, not a copy.
     get state() {
@@ -938,6 +1181,8 @@ if (typeof module !== "undefined" && module.exports) {
         set autoplayConfirmed(v) { autoplayConfirmed = v; },
         get bgPlaylist() { return bg_playlist; },
         set bgPlaylist(v) { bg_playlist = v; },
+        get phoneMicAudioCtx() { return phoneMicAudioCtx; },
+        set phoneMicAudioCtx(v) { phoneMicAudioCtx = v; },
       };
     },
   };

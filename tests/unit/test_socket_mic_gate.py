@@ -28,7 +28,7 @@ ADMIN_EVENTS = [
     ("mic_update", ({"label": "USB Mic", "deviceId": "1", "enabled": True, "volume": 0.5},)),
 ]
 
-# The playback path, which splash screens drive with no admin session.
+# The playback path, which splash screens and room singers drive with no admin session.
 PUBLIC_EVENTS = [
     ("end_song", ("complete",)),
     ("start_song", ()),
@@ -37,6 +37,11 @@ PUBLIC_EVENTS = [
     ("register_watcher", ()),
     ("unregister_watcher", ()),
     ("disconnect", ()),
+    ("phone_mic_offer", ({"sdp": {"type": "offer", "sdp": "v=0"}, "singer": "Alice"},)),
+    ("phone_mic_answer", ({"phone_sid": "p1", "sdp": {"type": "answer", "sdp": "v=0"}},)),
+    ("phone_mic_ice", ({"candidate": {"candidate": "candidate:1"}},)),
+    ("phone_mic_stop", ({},)),
+    ("phone_mic_gain", ({"gain": 1.0},)),
 ]
 
 
@@ -49,6 +54,7 @@ def reset_splash_state():
     socket_events.splash_liveness.clear()
     socket_events.splash_last_playback.clear()
     socket_events.watch_connections.clear()
+    socket_events.phone_mic_sessions.clear()
 
 
 def elect_master(socketio, app, karaoke):

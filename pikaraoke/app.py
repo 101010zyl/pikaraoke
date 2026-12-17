@@ -38,7 +38,7 @@ from pikaraoke.lib.url_prefix import BasePathMiddleware
 from pikaraoke.lib.version_check import run_update_checks
 from pikaraoke.lib.youtube_dl import upgrade_youtubedl
 from pikaraoke.routes import API_BLUEPRINTS, INTERNAL_BLUEPRINTS
-from pikaraoke.routes.socket_events import setup_socket_events
+from pikaraoke.routes.socket_events import MAX_PHONE_MIC_GAIN, setup_socket_events
 
 _ = flask_babel.gettext
 
@@ -79,6 +79,7 @@ app.config["APPLICATION_ROOT"] = args.base_path or "/"
 app.config["SESSION_COOKIE_PATH"] = args.base_path or "/"
 app.config["PIKARAOKE_BASE_PATH"] = args.base_path
 app.config["PIKARAOKE_SOCKETIO_PATH"] = socketio_path
+app.config["PIKARAOKE_PHONE_MIC_ENABLED"] = bool(args.enable_phone_mic)
 app.wsgi_app = BasePathMiddleware(app.wsgi_app, args.base_path)
 
 # Globals rather than per-route template args, so every page that extends
@@ -163,6 +164,8 @@ def inject_path_config() -> dict[str, object]:
         "cookie_path": app.config["SESSION_COOKIE_PATH"],
         "singer_name_max_length": SINGER_NAME_MAX_LENGTH,
         "system_singers": sorted(PLACEHOLDER_SINGERS),
+        "phone_mic_enabled": app.config["PIKARAOKE_PHONE_MIC_ENABLED"],
+        "phone_mic_max_gain": MAX_PHONE_MIC_GAIN,
     }
 
 
@@ -290,6 +293,7 @@ def main() -> None:
         bg_video_path=args.bg_video_path,
         disable_score=args.disable_score,
         enable_mic_passthrough=args.enable_mic_passthrough,
+        enable_phone_mic=args.enable_phone_mic,
         limit_user_songs_by=args.limit_user_songs_by,
         enable_fair_queue=args.enable_fair_queue,
         avsync=float(args.avsync) if args.avsync is not None else None,

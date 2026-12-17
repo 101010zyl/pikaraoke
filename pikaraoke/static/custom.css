@@ -987,6 +987,30 @@ td {
 }
 
 /* ===================================
+   PHONE MICROPHONE BAR
+   =================================== */
+
+/* Sits flush between the navbar/session-ribbon and .box so SPA page swaps never
+   destroy the control while a singer is streaming audio. */
+.phone-mic-bar {
+  margin: 5px 0 0;
+  padding: 6px 12px;
+  border-radius: var(--bulma-radius);
+  background-color: var(--bulma-scheme-main-bis);
+  border: 1px solid var(--bulma-border);
+}
+
+.phone-mic-gain {
+  width: 5.5rem;
+  accent-color: var(--bulma-primary);
+}
+
+#phone-mic-rtt,
+#phone-mic-gain-value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ===================================
    HELPERS
    =================================== */
 

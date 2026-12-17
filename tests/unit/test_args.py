@@ -127,3 +127,13 @@ class TestParsePikaraokeArgs:
         monkeypatch.setattr("sys.argv", ["pikaraoke", "--bg-video-path", str(path)])
         args = parse_pikaraoke_args()
         assert args.bg_video_path == str(path)
+
+    def test_enable_phone_mic_default_is_false(self, monkeypatch):
+        monkeypatch.setattr("sys.argv", ["pikaraoke"])
+        args = parse_pikaraoke_args()
+        assert args.enable_phone_mic is False
+
+    def test_enable_phone_mic_flag(self, monkeypatch):
+        monkeypatch.setattr("sys.argv", ["pikaraoke", "--enable-phone-mic"])
+        args = parse_pikaraoke_args()
+        assert args.enable_phone_mic is True

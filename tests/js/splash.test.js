@@ -791,3 +791,246 @@ describe("background media state", () => {
     expect(music.loadCalls).toBeGreaterThanOrEqual(1);
   });
 });
+
+describe("phone microphone receiver", () => {
+  let createdPcs = [];
+  let createdAudioCtxs = [];
+
+  class FakeAudioContext {
+    constructor(opts) {
+      this.options = opts;
+      this.state = "running";
+      this.currentTime = 0;
+      this.destination = { kind: "destination" };
+      this.sources = [];
+      this.gains = [];
+      createdAudioCtxs.push(this);
+    }
+    resume() {
+      this.state = "running";
+      return Promise.resolve();
+    }
+    createMediaStreamSource(stream) {
+      const node = {
+        stream,
+        connectedTo: null,
+        disconnected: false,
+        connect(target) {
+          this.connectedTo = target;
+        },
+        disconnect() {
+          this.disconnected = true;
+        },
+      };
+      this.sources.push(node);
+      return node;
+    }
+    createWaveShaper() {
+      return {
+        connect(target) {
+          this.connectedTo = target;
+        },
+        disconnect() {
+          this.disconnected = true;
+        },
+      };
+    }
+    createGain() {
+      const node = {
+        gain: {
+          value: 1,
+          setTargetAtTime(val) {
+            this.value = val;
+          },
+        },
+        connectedTo: null,
+        disconnected: false,
+        connect(target) {
+          this.connectedTo = target;
+        },
+        disconnect() {
+          this.disconnected = true;
+        },
+      };
+      this.gains.push(node);
+      return node;
+    }
+  }
+
+  class FakeRTCPeerConnection {
+    constructor(config) {
+      this.config = config;
+      this.remoteDescription = null;
+      this.localDescription = null;
+      this.connectionState = "new";
+      this.addedCandidates = [];
+      this.closed = false;
+      this.onicecandidate = null;
+      this.ontrack = null;
+      this.onconnectionstatechange = null;
+      createdPcs.push(this);
+    }
+    async setRemoteDescription(desc) {
+      this.remoteDescription = desc;
+    }
+    async createAnswer() {
+      return {
+        type: "answer",
+        sdp: [
+          "v=0",
+          "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+          "a=rtpmap:111 opus/48000/2",
+          "a=fmtp:111 minptime=10;useinbandfec=1",
+        ].join("\r\n"),
+      };
+    }
+    async setLocalDescription(desc) {
+      this.localDescription = desc;
+    }
+    async addIceCandidate(candidate) {
+      this.addedCandidates.push(candidate);
+    }
+    close() {
+      this.closed = true;
+      this.connectionState = "closed";
+    }
+  }
+
+  beforeEach(() => {
+    createdPcs = [];
+    createdAudioCtxs = [];
+    window.AudioContext = FakeAudioContext;
+    window.pikaraokeConfig.phoneMicMaxGain = 6;
+    window.RTCPeerConnection = FakeRTCPeerConnection;
+    window.MediaStream = class FakeMediaStream {
+      constructor(tracks = []) {
+        this.tracks = tracks;
+      }
+    };
+    window.HTMLMediaElement.prototype.play = () => Promise.resolve();
+    window.HTMLMediaElement.prototype.pause = () => {};
+  });
+
+  it("claims the idle master seat upon confirmation when no song is loaded", () => {
+    window.pikaraokeConfig.phoneMicEnabled = true;
+    globalThis.PikaraokeConfig.disableBgVideo = true;
+    state().currentPlaybackId = null;
+
+    splash.handleConfirmation();
+
+    expect(socketStub.emitted).toContainEqual(["playback_position", 0, null]);
+    expect(createdAudioCtxs.length).toBe(1);
+    expect(createdAudioCtxs[0].options).toEqual({ latencyHint: "interactive" });
+  });
+
+  it("ignores offers when phone mic is disabled or splash is a slave", async () => {
+    window.pikaraokeConfig.phoneMicEnabled = false;
+    state().isMaster = true;
+    await splash.handlePhoneMicOffer({
+      phone_sid: "p1",
+      sdp: { type: "offer", sdp: "v=0" },
+    });
+    expect(createdPcs.length).toBe(0);
+
+    window.pikaraokeConfig.phoneMicEnabled = true;
+    state().isMaster = false;
+    await splash.handlePhoneMicOffer({
+      phone_sid: "p1",
+      sdp: { type: "offer", sdp: "v=0" },
+    });
+    expect(createdPcs.length).toBe(0);
+  });
+
+  it("does not resurrect a mic after losing the master role during audio setup", async () => {
+    window.pikaraokeConfig.phoneMicEnabled = true;
+    state().isMaster = true;
+    const negotiating = splash.handlePhoneMicOffer({
+      phone_sid: "a",
+      sdp: { type: "offer", sdp: "v=0" },
+    });
+    socketStub.fire("splash_role", "slave");
+    await negotiating;
+    expect(splash.phoneMicPeers.size).toBe(0);
+    expect(createdPcs[0].closed).toBe(true);
+    expect(socketStub.emitted.some(([event]) => event === "phone_mic_answer")).toBe(false);
+  });
+
+  it("releases the pairing when the master cannot open its audio output", async () => {
+    window.pikaraokeConfig.phoneMicEnabled = true;
+    state().isMaster = true;
+    window.AudioContext = class {
+      constructor() {
+        throw new Error("device unavailable");
+      }
+    };
+    await splash.handlePhoneMicOffer({
+      phone_sid: "a",
+      sdp: { type: "offer", sdp: "v=0" },
+    });
+    expect(createdPcs[0].closed).toBe(true);
+    expect(splash.phoneMicPeers.size).toBe(0);
+    expect(socketStub.emitted).toContainEqual([
+      "phone_mic_stop",
+      { phone_sid: "a", reason: "negotiation_failed" },
+    ]);
+  });
+
+  it("answers with 10ms Opus SDP, sets playoutDelayHint=0, and wires soft-limited WebAudio", async () => {
+    window.pikaraokeConfig.phoneMicEnabled = true;
+    state().isMaster = true;
+
+    await splash.handlePhoneMicOffer({
+      phone_sid: "phone-1",
+      sdp: { type: "offer", sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111" },
+      singer: "Alice",
+    });
+
+    expect(createdPcs.length).toBe(1);
+    const pc = createdPcs[0];
+    expect(pc.config).toEqual({ iceServers: [] });
+
+    const answerEmit = socketStub.emitted.find(([e]) => e === "phone_mic_answer");
+    expect(answerEmit).toBeTruthy();
+    expect(answerEmit[1].phone_sid).toBe("phone-1");
+    expect(answerEmit[1].sdp.sdp).toContain("ptime=10;minptime=10;usedtx=0");
+    expect(answerEmit[1].sdp.sdp).toContain("a=ptime:10");
+    // Toast waits until an actual audio path attaches, avoiding premature toasts.
+    expect(document.getElementById("splash-notification").innerHTML).toBe("");
+
+    const receiver = { playoutDelayHint: 0.05, jitterBufferTarget: 50 };
+    const remoteStream = new window.MediaStream([{ kind: "audio" }]);
+    pc.ontrack({ receiver, streams: [remoteStream], track: { kind: "audio" } });
+
+    expect(receiver.playoutDelayHint).toBe(0);
+    expect(receiver.jitterBufferTarget).toBe(0);
+    expect(document.getElementById("splash-notification").innerHTML).toContain(
+      "Phone mic connected: Alice",
+    );
+
+    const peer = splash.phoneMicPeers.get("phone-1");
+    expect(peer.pullAudio).toBeTruthy();
+    expect(peer.pullAudio.muted).toBe(true);
+    expect(document.body.contains(peer.pullAudio)).toBe(true);
+
+    const ctx = createdAudioCtxs[0];
+    expect(ctx.sources[0].connectedTo).toBe(ctx.gains[0]);
+    expect(ctx.gains[0].connectedTo).toBe(peer.limiter);
+    expect(peer.limiter.connectedTo).toBe(ctx.destination);
+    expect(peer.limiter.curve[0]).toBeCloseTo(-0.9);
+    expect(peer.limiter.curve[1536]).toBeCloseTo(0.5);
+    expect(peer.limiter.curve[2048]).toBeCloseTo(0.9);
+
+    socketStub.fire("phone_mic_gain", { phone_sid: "phone-1", gain: 4.5 });
+    expect(peer.gainNode.gain.value).toBe(4.5);
+    socketStub.fire("phone_mic_gain", { phone_sid: "phone-1", gain: 20 });
+    expect(peer.gainNode.gain.value).toBe(6);
+
+    socketStub.fire("splash_role", "slave");
+    expect(pc.closed).toBe(true);
+    expect(ctx.sources[0].disconnected).toBe(true);
+    expect(ctx.gains[0].disconnected).toBe(true);
+    expect(peer.limiter.disconnected).toBe(true);
+    expect(document.body.contains(peer.pullAudio)).toBe(false);
+    expect(splash.phoneMicPeers.size).toBe(0);
+  });
+});

@@ -39,6 +39,61 @@ class Browser:
         # IPv4 bind), so the window survives an address change.
         self.splash_url = f"http://127.0.0.1:{self.karaoke.port}/splash"
 
+    def _build_chromium_cmd(self, browser_executable: str) -> list[str]:
+        """Assemble Chromium launch arguments for the splash screen."""
+        cmd = [browser_executable]
+
+        # Use a persistent profile on desktop platforms to ensure flags are respected
+        # even if Chrome is already open and to preserve cookies (user name).
+        # Skip on Pi (dedicated kiosk device uses default profile).
+        if not self.karaoke.is_raspberry_pi:
+            cmd.append(f"--user-data-dir={self.browser_profile_dir}")
+
+        if self.window_size:
+            # Windowed mode: use --app for minimal UI, --new-window to ensure sizing works
+            cmd.append("--new-window")
+            cmd.append(f"--window-size={self.window_size}")
+            cmd.append(f"--app={self.splash_url}")
+        else:
+            cmd.append("--kiosk")
+
+        # Flags to bypass interactions and errors
+        cmd.extend(
+            [
+                "--autoplay-policy=no-user-gesture-required",
+                "--no-user-gesture-required",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-infobars",
+                "--disable-session-crashed-bubble",
+                "--disable-translate",
+                "--disable-restore-session-state",
+                "--disable-background-networking",
+                "--check-for-update-interval=31536000",
+                "--password-store=basic",
+            ]
+        )
+
+        if self.external_monitor:
+            cmd.append("--window-position=2000,0")
+        else:
+            cmd.append("--window-position=0,0")
+
+        # Pi optimizations
+        if self.karaoke.is_raspberry_pi:
+            cmd.append("--disable-dev-shm-usage")
+
+        # /splash receives WebRTC audio without calling getUserMedia, so Chromium
+        # otherwise masks its LAN IP behind an ephemeral .local mDNS UUID.
+        if getattr(self.karaoke, "enable_phone_mic", False) is True:
+            cmd.append("--disable-features=WebRtcHideLocalIpsWithMdns")
+
+        # URL must be last argument for --kiosk mode
+        if not self.window_size:
+            cmd.append(self.splash_url)
+
+        return cmd
+
     def launch_splash_screen(self) -> subprocess.Popen | None:
         """Launch the browser with the splash screen in kiosk mode.
 
@@ -100,52 +155,7 @@ class Browser:
 
         # Launch with Chromium flags if browser found
         if browser_executable:
-            cmd = [browser_executable]
-
-            # Use a persistent profile on desktop platforms to ensure flags are respected
-            # even if Chrome is already open and to preserve cookies (user name).
-            # Skip on Pi (dedicated kiosk device uses default profile).
-            if not self.karaoke.is_raspberry_pi:
-                cmd.append(f"--user-data-dir={self.browser_profile_dir}")
-
-            if self.window_size:
-                # Windowed mode: use --app for minimal UI, --new-window to ensure sizing works
-                cmd.append("--new-window")
-                cmd.append(f"--window-size={self.window_size}")
-                cmd.append(f"--app={self.splash_url}")
-            else:
-                cmd.append("--kiosk")
-
-            # Flags to bypass interactions and errors
-            cmd.extend(
-                [
-                    "--autoplay-policy=no-user-gesture-required",
-                    "--no-user-gesture-required",
-                    "--no-first-run",
-                    "--no-default-browser-check",
-                    "--disable-infobars",
-                    "--disable-session-crashed-bubble",
-                    "--disable-translate",
-                    "--disable-restore-session-state",
-                    "--disable-background-networking",
-                    "--check-for-update-interval=31536000",
-                    "--password-store=basic",
-                ]
-            )
-
-            if self.external_monitor:
-                cmd.append("--window-position=2000,0")
-            else:
-                cmd.append("--window-position=0,0")
-
-            # Pi optimizations
-            if self.karaoke.is_raspberry_pi:
-                cmd.append("--disable-dev-shm-usage")
-
-            # URL must be last argument for --kiosk mode
-            if not self.window_size:
-                cmd.append(self.splash_url)
-
+            cmd = self._build_chromium_cmd(browser_executable)
             logging.debug(f"Browser command: {' '.join(cmd)}")
             try:
                 self.browser_process = subprocess.Popen(cmd, stdout=stdout_dest, stderr=stderr_dest)

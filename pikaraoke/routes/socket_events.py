@@ -8,6 +8,7 @@ from functools import wraps
 from flask import request
 
 from pikaraoke.lib.current_app import get_karaoke_instance, is_admin
+from pikaraoke.lib.singer_manager import SINGER_NAME_MAX_LENGTH
 
 # Track connected splash screen clients, the elected master, when each client
 # last proved it was alive, and which playback each last reported.
@@ -15,6 +16,11 @@ splash_connections: set[str] = set()
 master_splash_id: str | None = None
 splash_liveness: dict[str, float] = {}
 splash_last_playback: dict[str, str | None] = {}
+
+# Active WebRTC phone microphone pairings (phone_sid -> master_splash_sid).
+MAX_PHONE_MICS = 2
+MAX_PHONE_MIC_GAIN = 6.0
+phone_mic_sessions: dict[str, str] = {}
 
 # Phones mirroring the playing video on their home screen. Capped so a shared
 # Wi-Fi link is not swamped by duplicate video streams; the set is the live
@@ -89,6 +95,21 @@ def _reap_quiet_sids(now: float) -> None:
         if now - splash_liveness[sid] > SPLASH_REAP_S:
             splash_liveness.pop(sid, None)
             splash_last_playback.pop(sid, None)
+
+
+def _is_phone_mic_enabled() -> bool:
+    """Whether the launch-only --enable-phone-mic gate is active."""
+    return getattr(get_karaoke_instance(), "enable_phone_mic", False) is True
+
+
+def _teardown_phone_mics_for_splash(socketio, splash_sid: str | None, reason: str) -> None:
+    """Disconnect all phone mics paired with a splash losing master authority."""
+    if splash_sid is None:
+        return
+    for phone_sid, paired_splash in list(phone_mic_sessions.items()):
+        if paired_splash == splash_sid:
+            phone_mic_sessions.pop(phone_sid, None)
+            socketio.emit("phone_mic_stop", {"reason": reason}, room=phone_sid)
 
 
 def _guard(handler: Callable) -> Callable:
@@ -219,6 +240,7 @@ def setup_socket_events(socketio):
             ):
                 displaced = master_splash_id
                 master_splash_id = sid
+                _teardown_phone_mics_for_splash(socketio, displaced, "master_changed")
                 # Tell the displaced master it no longer holds the seat, so a
                 # still-connected tab that thought it was the master (and would
                 # otherwise emit end reports) goes back to read-only.
@@ -270,6 +292,10 @@ def setup_socket_events(socketio):
         global master_splash_id
         sid = request.sid
         watch_connections.discard(sid)
+        if sid in phone_mic_sessions:
+            paired_splash = phone_mic_sessions.pop(sid)
+            if paired_splash in splash_connections:
+                socketio.emit("phone_mic_stop", {"phone_sid": sid}, room=paired_splash)
         if sid in splash_connections:
             splash_connections.remove(sid)
             splash_liveness.pop(sid, None)
@@ -279,7 +305,118 @@ def setup_socket_events(socketio):
         # reassigns it to a splash that is actually playing the current song.
         if sid == master_splash_id:
             master_splash_id = None
+            _teardown_phone_mics_for_splash(socketio, sid, "master_disconnected")
             logging.info("Master splash disconnected, seat will go to a live splash")
+
+    @open_to_room("phone_mic_offer")
+    def handle_phone_mic_offer(data: dict) -> None:
+        """Relay a phone's WebRTC SDP offer exclusively to the elected master splash."""
+        if not _is_phone_mic_enabled() or not isinstance(data, dict):
+            return
+        sid = request.sid
+        if sid in splash_connections:
+            return
+        sdp = data.get("sdp")
+        if (
+            not isinstance(sdp, dict)
+            or sdp.get("type") != "offer"
+            or not isinstance(sdp.get("sdp"), str)
+        ):
+            return
+        if master_splash_id is None or master_splash_id not in splash_connections:
+            socketio.emit("phone_mic_error", {"reason": "no_master"}, room=sid)
+            return
+        if sid not in phone_mic_sessions and len(phone_mic_sessions) >= MAX_PHONE_MICS:
+            socketio.emit("phone_mic_error", {"reason": "busy"}, room=sid)
+            return
+        singer = str(data.get("singer") or "").strip()[:SINGER_NAME_MAX_LENGTH]
+        phone_mic_sessions[sid] = master_splash_id
+        socketio.emit(
+            "phone_mic_offer",
+            {"phone_sid": sid, "sdp": sdp, "singer": singer},
+            room=master_splash_id,
+        )
+
+    @open_to_room("phone_mic_answer")
+    def handle_phone_mic_answer(data: dict) -> None:
+        """Relay the master splash's WebRTC SDP answer back to the paired phone."""
+        if not _is_phone_mic_enabled() or not isinstance(data, dict):
+            return
+        sid = request.sid
+        if sid != master_splash_id:
+            return
+        phone_sid = data.get("phone_sid")
+        sdp = data.get("sdp")
+        if (
+            not isinstance(phone_sid, str)
+            or phone_mic_sessions.get(phone_sid) != sid
+            or not isinstance(sdp, dict)
+            or sdp.get("type") != "answer"
+            or not isinstance(sdp.get("sdp"), str)
+        ):
+            return
+        socketio.emit("phone_mic_answer", {"sdp": sdp}, room=phone_sid)
+
+    @open_to_room("phone_mic_ice")
+    def handle_phone_mic_ice(data: dict) -> None:
+        """Relay trickle ICE candidates strictly between a paired phone and master splash."""
+        if not _is_phone_mic_enabled() or not isinstance(data, dict):
+            return
+        sid = request.sid
+        candidate = data.get("candidate")
+        if candidate is not None and not isinstance(candidate, dict):
+            return
+        if sid == master_splash_id:
+            phone_sid = data.get("phone_sid")
+            if isinstance(phone_sid, str) and phone_mic_sessions.get(phone_sid) == sid:
+                socketio.emit("phone_mic_ice", {"candidate": candidate}, room=phone_sid)
+        elif sid in phone_mic_sessions:
+            target_splash = phone_mic_sessions[sid]
+            if target_splash == master_splash_id:
+                socketio.emit(
+                    "phone_mic_ice",
+                    {"phone_sid": sid, "candidate": candidate},
+                    room=target_splash,
+                )
+
+    @open_to_room("phone_mic_stop")
+    def handle_phone_mic_stop(data: dict | None = None) -> None:
+        """Tear down an active phone mic pairing when either peer stops."""
+        if not _is_phone_mic_enabled():
+            return
+        sid = request.sid
+        if sid in phone_mic_sessions:
+            target_splash = phone_mic_sessions.pop(sid)
+            if target_splash in splash_connections:
+                socketio.emit("phone_mic_stop", {"phone_sid": sid}, room=target_splash)
+        elif sid == master_splash_id and isinstance(data, dict):
+            phone_sid = data.get("phone_sid")
+            if isinstance(phone_sid, str) and phone_mic_sessions.get(phone_sid) == sid:
+                phone_mic_sessions.pop(phone_sid, None)
+                reason = str(data.get("reason") or "closed")
+                socketio.emit("phone_mic_stop", {"reason": reason}, room=phone_sid)
+
+    @open_to_room("phone_mic_gain")
+    def handle_phone_mic_gain(data: dict) -> None:
+        """Forward a paired phone's bounded gain to the master splash GainNode."""
+        if not _is_phone_mic_enabled() or not isinstance(data, dict):
+            return
+        sid = request.sid
+        target_splash = phone_mic_sessions.get(sid)
+        if target_splash is None or target_splash != master_splash_id:
+            return
+        try:
+            gain = float(data.get("gain", 1.0))
+        except (TypeError, ValueError):
+            return
+        if gain != gain:  # Reject NaN
+            return
+        gain = max(0.0, min(MAX_PHONE_MIC_GAIN, gain))
+        socketio.emit(
+            "phone_mic_gain",
+            {"phone_sid": sid, "gain": gain},
+            room=target_splash,
+        )
 
     @host_only("request_mic_devices")
     def handle_request_mic_devices() -> None:
