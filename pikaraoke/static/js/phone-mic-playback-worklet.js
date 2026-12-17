@@ -46,7 +46,10 @@ class PhoneMicPlayback extends AudioWorkletProcessor {
       this.depth -= ahead;
       ahead = 0;
     }
-    if (ahead < 0 || this.packets.has(seq)) return;
+    if (ahead < 0 || this.packets.has(seq)) {
+      this.dropped++;
+      return;
+    }
     this.packets.set(seq, packet);
     this.depth = Math.max(this.depth, ahead + 1);
     this.arrivals++;
@@ -59,13 +62,16 @@ class PhoneMicPlayback extends AudioWorkletProcessor {
       this.offset = 0;
       this.silent = null;
       for (const id of this.packets.keys()) {
-        if (((id - this.next) | 0) < 0) this.packets.delete(id);
+        if (((id - this.next) | 0) < 0) {
+          this.packets.delete(id);
+          this.dropped++;
+        }
       }
     }
   }
 
   resetMetrics() {
-    this.queued = this.observations = this.concealed = 0;
+    this.queued = this.observations = this.concealed = this.dropped = 0;
   }
 
   process(inputs, outputs) {
@@ -116,6 +122,11 @@ class PhoneMicPlayback extends AudioWorkletProcessor {
       this.preload = this.recovery ? BURST_PRELOAD : PRELOAD;
       this.trim =
         this.observations && this.queued / this.observations > (this.preload + 0.5) * FRAMES;
+      this.port.postMessage({
+        buffer_ms: this.observations ? (this.queued * 1000) / (this.observations * sampleRate) : null,
+        concealed_samples: this.concealed,
+        dropped_packets: this.dropped,
+      });
       this.resetMetrics();
     }
     return true;

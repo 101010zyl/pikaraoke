@@ -154,6 +154,7 @@ class Karaoke:
         backup_path: str | None = None,
         backup_on_startup: bool | None = None,
         keep_backups: int | None = None,
+        enable_phone_mic_diagnostics: bool = False,
     ) -> None:
         """Initialize the Karaoke instance.
 
@@ -227,6 +228,7 @@ class Karaoke:
         # Experimental launch-only gates: must be re-passed each run, never persisted to config.
         self.enable_mic_passthrough = enable_mic_passthrough
         self.enable_phone_mic = bool(enable_phone_mic)
+        self.enable_phone_mic_diagnostics = bool(enable_phone_mic and enable_phone_mic_diagnostics)
         self.download_path = download_path
         self.log_level = log_level
         self.youtubedl_proxy = youtubedl_proxy

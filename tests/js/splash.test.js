@@ -947,6 +947,43 @@ describe("phone microphone receiver", () => {
     expect(createdPcs.length).toBe(0);
   });
 
+  it("binds a single diagnostic sampler to the paired phone and flushes on stop", async () => {
+    window.pikaraokeConfig.phoneMicEnabled = true;
+    state().isMaster = true;
+    const samples = [{ seq: 0, t_ms: 500, buffer_ms: null }];
+    const stop = vi.fn();
+    const startSampler = vi.fn(({ onBatch }) => {
+      stop.mockImplementation(() => onBatch(samples));
+      return { stop };
+    });
+    window.PhoneMicDiag = { startSampler };
+
+    const negotiating = splash.handlePhoneMicOffer({
+      phone_sid: "a", sdp: { type: "offer", sdp: "v=0" },
+    });
+    const started = { action: "started", phone_sid: "a", session_id: "run" };
+    socketStub.fire("phone_mic_diag", started);
+    expect(startSampler).not.toHaveBeenCalled();
+    window.pikaraokeConfig.phoneMicDiagnostics = true;
+    socketStub.fire("phone_mic_diag", { ...started, phone_sid: "other" });
+    expect(startSampler).not.toHaveBeenCalled();
+    socketStub.fire("phone_mic_diag", started);
+    await negotiating;
+    socketStub.fire("phone_mic_diag", started);
+    expect(startSampler).toHaveBeenCalledTimes(1);
+    expect(startSampler.mock.calls[0][0]).toMatchObject({
+      role: "splash", audioCtx: createdAudioCtxs[0], pc: createdPcs[0],
+    });
+
+    socketStub.fire("phone_mic_stop", { phone_sid: "a" });
+    expect(stop).toHaveBeenCalledOnce();
+    expect(socketStub.emitted).toContainEqual(["phone_mic_diag", {
+      action: "samples", session_id: "run", phone_sid: "a", samples,
+    }]);
+    socketStub.fire("phone_mic_diag", started);
+    expect(startSampler).toHaveBeenCalledTimes(1);
+  });
+
   it("does not resurrect a mic after losing the master role during audio setup", async () => {
     window.pikaraokeConfig.phoneMicEnabled = true;
     state().isMaster = true;

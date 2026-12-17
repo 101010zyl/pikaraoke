@@ -287,6 +287,25 @@ describe("low-latency capture and WebRTC lifecycle", () => {
     expect(socketStub.emitted).toContainEqual(["phone_mic_stop", {}]);
   });
 
+  it("uses one diagnostic sampler in place of the ordinary RTT timer", async () => {
+    const controls = { setMuted: vi.fn(), stop: vi.fn(), cancelPing: vi.fn() };
+    window.pikaraokeConfig.phoneMicDiagnostics = true;
+    window.PhoneMicDiagnosticsUI = { connect: vi.fn(() => controls) };
+    phoneMic.initPhoneMic();
+    await phoneMic.startMic();
+    const peer = phoneMic.state.pc;
+    const getStats = vi.spyOn(peer, "getStats");
+    peer.connectionState = "connected";
+    peer.onconnectionstatechange();
+    peer.onconnectionstatechange();
+    expect(window.PhoneMicDiagnosticsUI.connect).toHaveBeenCalledTimes(1);
+    expect(getStats).not.toHaveBeenCalled();
+    phoneMic.toggleMute();
+    expect(controls.setMuted).toHaveBeenCalledWith(true);
+    phoneMic.stopMic(true);
+    expect(controls.stop).toHaveBeenCalledOnce();
+  });
+
   it("cleans up and notifies on server busy error", async () => {
     phoneMic.initPhoneMic();
     await phoneMic.startMic();

@@ -402,6 +402,12 @@ def parse_pikaraoke_args() -> argparse.Namespace:
         required=False,
     )
 
+    playback.add_argument(
+        "--phone-mic-diagnostics",
+        action="store_true",
+        help="Log phone microphone latency measurements and enable acoustic Ping (requires --enable-phone-mic).",
+    )
+
     queue = parser.add_argument_group("Queue")
     queue.add_argument(
         "--limit-user-songs-by",
@@ -423,6 +429,8 @@ def parse_pikaraoke_args() -> argparse.Namespace:
     )
 
     args = parser.parse_args()
+    if args.phone_mic_diagnostics and not args.enable_phone_mic:
+        parser.error("--phone-mic-diagnostics requires --enable-phone-mic")
 
     # Additional sanitization of args (only process if provided)
     if args.volume is not None:

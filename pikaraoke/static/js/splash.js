@@ -162,11 +162,15 @@ const ensurePhoneMicAudioContext = async () => {
 const destroyPhoneMicPeer = (phoneSid) => {
   const peer = phoneMicPeers.get(phoneSid);
   if (!peer) return;
+  peer.diagSampler?.stop();
   phoneMicPeers.delete(phoneSid);
   if (peer.channel) {
     peer.channel.onmessage = null;
     peer.channel.close();
-    peer.sourceNode?.port.postMessage("stop");
+    if (peer.sourceNode) {
+      peer.sourceNode.port.onmessage = null;
+      peer.sourceNode.port.postMessage("stop");
+    }
   }
   peer.sourceNode?.disconnect();
   peer.gainNode?.disconnect();
@@ -249,6 +253,7 @@ async function receivePhonePcm(phoneSid, peer, channel, context) {
     });
     connectPhoneAudio(peer, node, context);
     node.onprocessorerror = () => channel.close();
+    node.port.onmessage = ({ data }) => { peer.pcmStats = data; };
     channel.binaryType = "arraybuffer";
     channel.onmessage = ({ data }) => {
       if (pcm.isPacket(data)) node.port.postMessage(data, [data]);
@@ -402,6 +407,32 @@ const handlePhoneMicGain = (data) => {
 const handlePhoneMicStop = (data) => {
   if (!data || !data.phone_sid) return;
   destroyPhoneMicPeer(data.phone_sid);
+};
+
+const handlePhoneMicDiagnostics = (data) => {
+  if (!window.pikaraokeConfig.phoneMicDiagnostics || !isMaster || data?.action !== "started") return;
+  const { phone_sid: phoneSid, session_id: sessionId } = data;
+  const peer = phoneMicPeers.get(phoneSid);
+  if (!peer || !sessionId || peer.diagSessionId === sessionId) return;
+  peer.diagSampler?.stop();
+  peer.diagSessionId = sessionId;
+  peer.diagSampler = window.PhoneMicDiag.startSampler({
+    pc: peer.pc,
+    role: "splash",
+    audioCtx: phoneMicAudioCtx,
+    readPcm: peer.channel && (() => {
+      const sample = peer.pcmStats;
+      peer.pcmStats = null;
+      return sample;
+    }),
+    onBatch(samples) {
+      if (socket.connected) {
+        socket.emit("phone_mic_diag", {
+          action: "samples", session_id: sessionId, phone_sid: phoneSid, samples,
+        });
+      }
+    },
+  });
 };
 
 const hideVideo = () => {
@@ -1100,6 +1131,7 @@ const setupSocketEvents = () => {
   socket.on("phone_mic_ice", handlePhoneMicIce);
   socket.on("phone_mic_gain", handlePhoneMicGain);
   socket.on("phone_mic_stop", handlePhoneMicStop);
+  socket.on("phone_mic_diag", handlePhoneMicDiagnostics);
 
   socket.on("playback_position", (position) => {
     if (!isMaster) {

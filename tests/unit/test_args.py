@@ -137,3 +137,16 @@ class TestParsePikaraokeArgs:
         monkeypatch.setattr("sys.argv", ["pikaraoke", "--enable-phone-mic"])
         args = parse_pikaraoke_args()
         assert args.enable_phone_mic is True
+
+    def test_phone_diagnostics_requires_phone_mic(self, monkeypatch):
+        monkeypatch.setattr("sys.argv", ["pikaraoke", "--phone-mic-diagnostics"])
+        with pytest.raises(SystemExit, match="2"):
+            parse_pikaraoke_args()
+
+    def test_phone_diagnostics_is_opt_in(self, monkeypatch):
+        monkeypatch.setattr("sys.argv", ["pikaraoke", "--enable-phone-mic"])
+        assert not parse_pikaraoke_args().phone_mic_diagnostics
+        monkeypatch.setattr(
+            "sys.argv", ["pikaraoke", "--enable-phone-mic", "--phone-mic-diagnostics"]
+        )
+        assert parse_pikaraoke_args().phone_mic_diagnostics

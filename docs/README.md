@@ -107,6 +107,14 @@ uv tool upgrade pikaraoke
 
 Start PiKaraoke with `--enable-phone-mic` and confirm audio on the splash player. Mobile browsers require HTTPS for microphone access, so serve PiKaraoke behind a local HTTPS reverse proxy and pass its address to `-u` so the QR code points there. Open the HTTPS address on your phone, tap **Start Mic**, and raise the gain gradually from `1×` up to `6×` while keeping the phone away from the speakers.
 
+### Measure phone microphone latency
+
+Add `--phone-mic-diagnostics` to the command above to enable measurements. **RTT** is the network round trip. **Receive buffer** summarizes the last five seconds of PCM queued for playback or time spent in the Opus jitter buffer. Both measure only part of the delay you hear.
+
+To measure the acoustic loop, pause the music, keep gain modest and tap **Acoustic Ping**. Five short tones briefly replace your voice. The phone reports the median when it detects at least three returns. The PCM test inserts the tones into the live packetizer. The Opus test temporarily substitutes a generated track. Speaker placement, microphone capture and the different test paths all affect the results. To check singing latency independently, record a tap near the phone and its speaker playback together and compare their times.
+
+Per-session stats and Ping results are appended to `pikaraoke_phone_mic_diag.jsonl` in the server's temporary directory (normally `/tmp` on Linux). For a baseline, keep the phone and speaker in place, record 30 seconds in the lobby and 30 seconds while singing, then repeat Ping three times. Missing browser measurements are recorded as `null`. The log rotates at 10 MiB and keeps one backup.
+
 ## Docker instructions
 
 Run PiKaraoke in Docker using the command below. Note the requirements for port mapping, LAN IP specification, and persistent volume mounts (set to ~/.pikaraoke in the example for simplicity):

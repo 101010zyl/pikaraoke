@@ -361,6 +361,7 @@ beforeEach(() => {
   splashExports.destroyAllPhoneMics();
   s.phoneMicAudioCtx = null;
   window.pikaraokeConfig.phoneMicEnabled = false;
+  window.pikaraokeConfig.phoneMicDiagnostics = false;
 
   // Fresh media fakes per test, bound to the real elements below.
   currentVideoFake = makeMediaFake();

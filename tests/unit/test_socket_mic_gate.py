@@ -42,6 +42,7 @@ PUBLIC_EVENTS = [
     ("phone_mic_ice", ({"candidate": {"candidate": "candidate:1"}},)),
     ("phone_mic_stop", ({},)),
     ("phone_mic_gain", ({"gain": 1.0},)),
+    ("phone_mic_diag", ({"action": "start"},)),
 ]
 
 

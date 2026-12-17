@@ -1,24 +1,23 @@
 import { createRequire } from "node:module";
-import { beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
-let PlaybackWorklet = null;
 
-beforeAll(() => {
-  globalThis.sampleRate = 48000;
-  globalThis.AudioWorkletProcessor = class {
-    constructor() {
-      this.port = {};
-    }
-  };
-  globalThis.registerProcessor = (name, Worklet) => {
-    if (name === "phone-mic-playback") PlaybackWorklet = Worklet;
-  };
-  require("../../pikaraoke/static/js/phone-mic-playback-worklet.js");
-});
+let PlaybackWorklet;
+globalThis.sampleRate = 48000;
+globalThis.AudioWorkletProcessor = class {
+  constructor() {
+    this.port = { postMessage() {} };
+  }
+};
+globalThis.registerProcessor = (name, Worklet) => {
+  if (name === "phone-mic-playback") PlaybackWorklet = Worklet;
+};
+require("../../pikaraoke/static/js/phone-mic-playback-worklet.js");
 
-function playback() {
+function playback(port = { postMessage() {} }) {
   const processor = new PlaybackWorklet();
+  processor.port.postMessage = port.postMessage;
   const send = (data) => processor.port.onmessage({ data });
   function packet(seq, amplitude = 0.5) {
     const data = new ArrayBuffer(516);
@@ -40,8 +39,8 @@ function playback() {
   return { send, packet, render };
 }
 
-describe("bounded phone mic playback worklet", () => {
-  it("validates packets, preloads, reorders across rollover, and drops duplicates", () => {
+describe("bounded phone mic playback", () => {
+  it("validates packets, preloads, reorders across rollover and rejects duplicates and late data", () => {
     const { packet, render, send } = playback();
     send(null);
     send(new ArrayBuffer(515));
@@ -60,7 +59,7 @@ describe("bounded phone mic playback worklet", () => {
     expect(render().at(-1)).toBe(0);
   });
 
-  it("fades around a missing packet while keeping later frames on time", () => {
+  it("fades around a missing packet, keeps later frames on time", () => {
     const { packet, render } = playback();
     for (let i = 0; i < 4; i++) if (i !== 2) packet(i);
     const audio = render(8);
@@ -82,7 +81,7 @@ describe("bounded phone mic playback worklet", () => {
     expect(audio.at(-1)).toBe(-0.5);
   });
 
-  it("plays every pair one 10.67 ms batch behind the sender", () => {
+  it("plays every pair exactly one 10.67 ms batch behind the sender", () => {
     const { packet, render } = playback();
     for (let i = 0; i < 188; i += 2) {
       packet(i, (i + 1) / 256);
@@ -105,7 +104,7 @@ describe("bounded phone mic playback worklet", () => {
     expect([audio[255], audio[511], audio[767]]).toEqual([95 / 128, 96 / 128, 97 / 128]);
   });
 
-  it("recovers from a stall and a large jump without draining backlog, then stops", () => {
+  it("recovers from a stall and a large jump without draining a backlog, then stops permanently", () => {
     const { packet, render, send } = playback();
     for (let i = 0; i < 4; i++) packet(i);
     render(8);
@@ -120,7 +119,7 @@ describe("bounded phone mic playback worklet", () => {
   });
 
   it.each([6, 8])(
-    "sustains %i-packet Wi-Fi bursts for ten seconds, then returns to low latency",
+    "sustains %i-packet bursts for ten seconds, then returns to low latency",
     (size) => {
       const { render, packet } = playback();
       let sent = 0;
@@ -151,4 +150,60 @@ describe("bounded phone mic playback worklet", () => {
       }
     },
   );
+});
+
+describe("phone mic playback diagnostics", () => {
+  function withReports() {
+    const reports = [];
+    return { ...playback({ postMessage: (r) => reports.push(r) }), reports };
+  }
+
+  it("reports no buffer before playback and for an entirely empty interval", () => {
+    const { packet, render, reports } = withReports();
+    render(375);
+    expect(reports[0]).toEqual({ buffer_ms: null, concealed_samples: 0, dropped_packets: 0 });
+    for (let i = 0; i < 94; i++) {
+      packet(i);
+      if (i >= 2) render(2);
+    }
+    render(4);
+    render(187);
+    expect(reports[3]).toMatchObject({ buffer_ms: null, concealed_samples: 187 * 128 });
+  });
+
+  it("counts one missing packet separately from a duplicate and a late arrival", () => {
+    const { packet, render, reports } = withReports();
+    for (let i = 0; i < 4; i++) if (i !== 2) packet(i);
+    packet(1);
+    render(8);
+    packet(2);
+    for (let i = 4; i < 94; i++) {
+      packet(i);
+      render(2);
+    }
+    expect(reports[0]).toMatchObject({ dropped_packets: 2, concealed_samples: 256 });
+  });
+
+  it("reports stable queue occupancy for paired packets", () => {
+    const { packet, render, reports } = withReports();
+    for (let i = 0; i < 188; i += 2) {
+      packet(i);
+      packet(i + 1);
+      render(4);
+    }
+    expect(reports).toHaveLength(2);
+    for (const report of reports) {
+      expect(report.buffer_ms).toBeGreaterThan(12);
+      expect(report.buffer_ms).toBeLessThan(20);
+      expect(report.concealed_samples).toBe(0);
+      expect(report.dropped_packets).toBe(0);
+    }
+  });
+
+  it("counts packets discarded to catch up after a stall", () => {
+    const { packet, render, reports } = withReports();
+    for (let i = 0; i < 100; i++) packet(i);
+    render(188);
+    expect(reports[0].dropped_packets).toBeGreaterThanOrEqual(95);
+  });
 });

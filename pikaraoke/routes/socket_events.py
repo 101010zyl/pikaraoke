@@ -8,6 +8,7 @@ from functools import wraps
 from flask import request
 
 from pikaraoke.lib.current_app import get_karaoke_instance, is_admin
+from pikaraoke.lib.phone_mic_diagnostics import PhoneMicDiagnostics
 from pikaraoke.lib.singer_manager import SINGER_NAME_MAX_LENGTH
 
 # Track connected splash screen clients, the elected master, when each client
@@ -102,16 +103,6 @@ def _is_phone_mic_enabled() -> bool:
     return getattr(get_karaoke_instance(), "enable_phone_mic", False) is True
 
 
-def _teardown_phone_mics_for_splash(socketio, splash_sid: str | None, reason: str) -> None:
-    """Disconnect all phone mics paired with a splash losing master authority."""
-    if splash_sid is None:
-        return
-    for phone_sid, paired_splash in list(phone_mic_sessions.items()):
-        if paired_splash == splash_sid:
-            phone_mic_sessions.pop(phone_sid, None)
-            socketio.emit("phone_mic_stop", {"reason": reason}, room=phone_sid)
-
-
 def _guard(handler: Callable) -> Callable:
     """Drop an event from a client with no admin session.
 
@@ -141,6 +132,16 @@ def setup_socket_events(socketio):
     # these is the one way to open an event by accident, and the tests fail on
     # a handler that appears in neither roster.
     open_to_room = socketio.on
+    diagnostics = PhoneMicDiagnostics(socketio.emit)
+
+    def teardown_phone_mics_for_splash(splash_sid: str | None, reason: str) -> None:
+        """Disconnect all phone mics paired with a splash losing master authority."""
+        diagnostics.revoke_master_tails(splash_sid)
+        for phone_sid, paired_splash in list(phone_mic_sessions.items()):
+            if paired_splash == splash_sid:
+                phone_mic_sessions.pop(phone_sid, None)
+                diagnostics.close(phone_sid, reason)
+                socketio.emit("phone_mic_stop", {"reason": reason}, room=phone_sid)
 
     def host_only(event: str) -> Callable:
         """Register a handler a guest's emit must not reach."""
@@ -240,7 +241,7 @@ def setup_socket_events(socketio):
             ):
                 displaced = master_splash_id
                 master_splash_id = sid
-                _teardown_phone_mics_for_splash(socketio, displaced, "master_changed")
+                teardown_phone_mics_for_splash(displaced, "master_changed")
                 # Tell the displaced master it no longer holds the seat, so a
                 # still-connected tab that thought it was the master (and would
                 # otherwise emit end reports) goes back to read-only.
@@ -294,6 +295,7 @@ def setup_socket_events(socketio):
         watch_connections.discard(sid)
         if sid in phone_mic_sessions:
             paired_splash = phone_mic_sessions.pop(sid)
+            diagnostics.close(sid, "phone_disconnected")
             if paired_splash in splash_connections:
                 socketio.emit("phone_mic_stop", {"phone_sid": sid}, room=paired_splash)
         if sid in splash_connections:
@@ -305,7 +307,7 @@ def setup_socket_events(socketio):
         # reassigns it to a splash that is actually playing the current song.
         if sid == master_splash_id:
             master_splash_id = None
-            _teardown_phone_mics_for_splash(socketio, sid, "master_disconnected")
+            teardown_phone_mics_for_splash(sid, "master_disconnected")
             logging.info("Master splash disconnected, seat will go to a live splash")
 
     @open_to_room("phone_mic_offer")
@@ -330,6 +332,7 @@ def setup_socket_events(socketio):
             socketio.emit("phone_mic_error", {"reason": "busy"}, room=sid)
             return
         singer = str(data.get("singer") or "").strip()[:SINGER_NAME_MAX_LENGTH]
+        diagnostics.close(sid, "replaced")
         phone_mic_sessions[sid] = master_splash_id
         socketio.emit(
             "phone_mic_offer",
@@ -387,14 +390,28 @@ def setup_socket_events(socketio):
         sid = request.sid
         if sid in phone_mic_sessions:
             target_splash = phone_mic_sessions.pop(sid)
+            diagnostics.close(sid, "phone_stop")
             if target_splash in splash_connections:
                 socketio.emit("phone_mic_stop", {"phone_sid": sid}, room=target_splash)
         elif sid == master_splash_id and isinstance(data, dict):
             phone_sid = data.get("phone_sid")
             if isinstance(phone_sid, str) and phone_mic_sessions.get(phone_sid) == sid:
                 phone_mic_sessions.pop(phone_sid, None)
+                diagnostics.close(phone_sid, "master_stop")
                 reason = str(data.get("reason") or "closed")
                 socketio.emit("phone_mic_stop", {"reason": reason}, room=phone_sid)
+
+    @open_to_room("phone_mic_diag")
+    def handle_phone_mic_diagnostic(data: dict | None = None) -> dict | None:
+        """Limit diagnostics to a paired phone and the current master with both flags enabled."""
+        k = get_karaoke_instance()
+        if (
+            not _is_phone_mic_enabled()
+            or getattr(k, "enable_phone_mic_diagnostics", False) is not True
+            or not isinstance(data, dict)
+        ):
+            return {"ok": False, "reason": "unavailable"}
+        return diagnostics.handle(request.sid, master_splash_id, phone_mic_sessions, data)
 
     @open_to_room("phone_mic_gain")
     def handle_phone_mic_gain(data: dict) -> None:

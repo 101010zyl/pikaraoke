@@ -36,6 +36,7 @@
       phoneMicEnabled: {{ "true" if phone_mic_enabled else "false" }},
       {% if phone_mic_enabled %}
       phoneMicMaxGain: {{ (phone_mic_max_gain | default(6)) | tojson }},
+      phoneMicDiagnostics: {{ "true" if phone_mic_diagnostics else "false" }},
       {% if not blank_page %}
       captureWorkletUrl: {{ url_for('static', filename='js/phone-mic-capture-worklet.js') | tojson }},
       {% else %}
@@ -140,6 +141,19 @@
       phoneMicUnmute: {{ _("Unmute") | tojson }},
       // {# MSG: Badge displaying WebRTC round-trip latency in milliseconds. {ms} is a number. #}
       phoneMicRtt: {{ _("RTT {ms} ms") | tojson }},
+      {% if phone_mic_diagnostics %}
+      phoneMicAcousticPing: {{ _("Acoustic Ping") | tojson }},
+      phoneMicCancelPing: {{ _("Cancel Ping") | tojson }},
+      phoneMicPingMeasuring: {{ _("Measuring…") | tojson }},
+      phoneMicPingResult: {{ _("Acoustic loop: {ms} ms · {hits}/5 detected") | tojson }},
+      phoneMicPingRetry: {{ _("{hits}/5 detected. Move the phone near the speaker and retry.") | tojson }},
+      phoneMicPingUnavailable: {{ _("Acoustic Ping is unavailable in this browser.") | tojson }},
+      phoneMicPingFailed: {{ _("Ping failed. Try again.") | tojson }},
+      phoneMicPingBusy: {{ _("Another phone is testing this speaker.") | tojson }},
+      phoneMicPingCancelled: {{ _("Ping cancelled.") | tojson }},
+      phoneMicRestoreFailed: {{ _("Could not restore the microphone. Start Mic to reconnect.") | tojson }},
+      phoneMicLogError: {{ _("The server could not write the diagnostics log.") | tojson }},
+      {% endif %}
       // {# MSG: Error toast when starting the phone mic while no splash screen is active. #}
       phoneMicNoMaster: {{ _("No active splash screen is ready to play microphone audio.") | tojson }},
       // {# MSG: Error toast when the maximum number of phone microphones are already connected. #}
@@ -748,6 +762,11 @@
   <script src="{{ url_for('static', filename='js/phone-mic-protocol.js') }}"></script>
   {% endif %}
   {% if not blank_page and phone_mic_enabled %}
+  {% if phone_mic_diagnostics %}
+  <script src="{{ url_for('static', filename='js/phone-mic-diag.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/phone-mic-ping.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/phone-mic-diagnostics-ui.js') }}"></script>
+  {% endif %}
   <script src="{{ url_for('static', filename='js/phone-mic.js') }}"></script>
   {% endif %}
   {% block scripts %}
@@ -1003,12 +1022,26 @@
               <span id="phone-mic-mute-label">{% trans %}Mute{% endtrans %}</span>
             </button>
           </div>
+          {% if phone_mic_diagnostics %}
+          <label id="phone-mic-mode" class="checkbox is-size-7 is-hidden mr-1">
+            <input type="checkbox" id="phone-mic-fast" checked />
+            {% trans %}Low latency{% endtrans %}
+          </label>
+          {% endif %}
           <button type="button" class="button is-small is-primary" id="phone-mic-toggle">
             <span class="icon"><i class="ph ph-microphone" aria-hidden="true"></i></span>
             <span id="phone-mic-toggle-label">{% trans %}Start Mic{% endtrans %}</span>
           </button>
         </div>
       </div>
+      {% if phone_mic_diagnostics %}
+      <div id="phone-mic-diag-controls" class="is-hidden mt-2">
+        <span class="tag is-light">{% trans %}Receive buffer{% endtrans %}&nbsp;<span id="phone-mic-buffer">—</span></span>
+        <button type="button" class="button is-small" id="phone-mic-ping" disabled>{% trans %}Acoustic Ping{% endtrans %}</button>
+        <span class="is-size-7" id="phone-mic-ping-result" role="status"></span>
+        <span class="is-size-7 has-text-warning" id="phone-mic-diag-log-error" role="status"></span>
+      </div>
+      {% endif %}
     </div>
     {% endif %}
 

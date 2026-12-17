@@ -80,6 +80,7 @@ app.config["SESSION_COOKIE_PATH"] = args.base_path or "/"
 app.config["PIKARAOKE_BASE_PATH"] = args.base_path
 app.config["PIKARAOKE_SOCKETIO_PATH"] = socketio_path
 app.config["PIKARAOKE_PHONE_MIC_ENABLED"] = bool(args.enable_phone_mic)
+app.config["PIKARAOKE_PHONE_MIC_DIAGNOSTICS"] = bool(args.phone_mic_diagnostics)
 app.wsgi_app = BasePathMiddleware(app.wsgi_app, args.base_path)
 
 # Globals rather than per-route template args, so every page that extends
@@ -166,6 +167,7 @@ def inject_path_config() -> dict[str, object]:
         "system_singers": sorted(PLACEHOLDER_SINGERS),
         "phone_mic_enabled": app.config["PIKARAOKE_PHONE_MIC_ENABLED"],
         "phone_mic_max_gain": MAX_PHONE_MIC_GAIN,
+        "phone_mic_diagnostics": app.config["PIKARAOKE_PHONE_MIC_DIAGNOSTICS"],
     }
 
 
@@ -294,6 +296,7 @@ def main() -> None:
         disable_score=args.disable_score,
         enable_mic_passthrough=args.enable_mic_passthrough,
         enable_phone_mic=args.enable_phone_mic,
+        enable_phone_mic_diagnostics=args.phone_mic_diagnostics,
         limit_user_songs_by=args.limit_user_songs_by,
         enable_fair_queue=args.enable_fair_queue,
         avsync=float(args.avsync) if args.avsync is not None else None,

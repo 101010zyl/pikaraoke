@@ -18,6 +18,7 @@ let isLive = false;
 let isMuted = false;
 let connectTimer = null;
 let statsTimer = null;
+let diagnostics = null;
 let wakeLock = null;
 let socketBound = false;
 
@@ -76,6 +77,9 @@ function renderPhoneMicUi() {
   const $bar = $("#phone-mic-bar");
   if (!$bar.length) return;
   const t = getTranslations();
+
+  $("#phone-mic-mode").toggleClass("is-hidden", !supportsPcm());
+  $("#phone-mic-fast").prop("disabled", isConnecting || isLive);
 
   const $iconWrap = $("#phone-mic-icon");
   const $icon = $iconWrap.find("i");
@@ -192,7 +196,8 @@ function supportsPcm() {
 // Open on the user's Start Mic tap: mobile browsers suspend an AudioContext
 // created after the asynchronous microphone permission prompt resolves.
 function prepareCapture() {
-  if (!supportsPcm()) return null;
+  const $fast = $("#phone-mic-fast");
+  if (!supportsPcm() || ($fast.length && !$fast.prop("checked"))) return null;
   const Context = window.AudioContext || window.webkitAudioContext;
   const { sampleRate } = window.PhoneMicProtocol.pcm;
   let context;
@@ -230,6 +235,10 @@ function stopMic(notifyServer = true) {
   micRequest++;
   const wasActive = isLive || isConnecting || pc !== null || mediaStream !== null;
   clearTimers();
+  if (diagnostics) {
+    diagnostics.stop();
+    diagnostics = null;
+  }
   closeCapture();
   releaseWakeLock();
 
@@ -262,6 +271,7 @@ function stopMic(notifyServer = true) {
 function toggleMute() {
   if (!isLive || !mediaStream) return;
   isMuted = !isMuted;
+  diagnostics?.setMuted(isMuted);
   capture?.node?.port.postMessage({ muted: isMuted });
   mediaStream.getAudioTracks().forEach((track) => {
     track.enabled = !isMuted;
@@ -274,9 +284,25 @@ function markLive(activePc) {
   clearTimers();
   isConnecting = false;
   isLive = true;
+  $("#phone-mic-fast").prop("checked", Boolean(capture));
   renderPhoneMicUi();
   emitGain($("#phone-mic-gain").val() || 1);
-  startStatsPolling();
+  if (window.pikaraokeConfig.phoneMicDiagnostics && window.PhoneMicDiagnosticsUI) {
+    diagnostics = window.PhoneMicDiagnosticsUI.connect({
+      pc: activePc,
+      stream: mediaStream,
+      socket: window.socket,
+      onRtt: updateRttDisplay,
+      capture: capture?.node,
+      onRestoreFailure: () => {
+        if (pc !== activePc) return;
+        stopMic(true);
+        notify(getTranslations().phoneMicRestoreFailed, "is-danger");
+      },
+    });
+  } else {
+    startStatsPolling();
+  }
   acquireWakeLock();
 }
 
@@ -552,6 +578,7 @@ function initPhoneMic() {
   });
 
   document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") diagnostics?.cancelPing();
     if (document.visibilityState === "visible" && isLive) {
       if (!wakeLock) acquireWakeLock();
       if (capture && capture.context.state !== "running") {
